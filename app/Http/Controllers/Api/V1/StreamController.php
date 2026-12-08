@@ -2,6 +2,8 @@
 
 namespace App\Http\Controllers\Api\V1;
 
+use App\Exceptions\DomainValidationException;
+use App\Models\Account;
 use App\Models\StreamInbox;
 use App\Models\StreamMappingRule;
 use App\Models\StreamOutbox;
@@ -113,9 +115,28 @@ class StreamController
             'is_active' => ['nullable', 'boolean'],
         ]);
 
+        $tenantId = $ctx->tenantId();
+        $codesToCheck = array_values(array_unique(array_filter([
+            trim((string) $validated['debit_account_code']),
+            trim((string) $validated['credit_account_code']),
+            ! empty($validated['tax_account_code']) ? trim((string) $validated['tax_account_code']) : null,
+            ! empty($validated['cogs_debit_account_code']) ? trim((string) $validated['cogs_debit_account_code']) : null,
+            ! empty($validated['cogs_credit_account_code']) ? trim((string) $validated['cogs_credit_account_code']) : null,
+        ])));
+
+        $validCodeCount = Account::withoutGlobalScopes()
+            ->where('tenant_id', $tenantId)
+            ->where('is_active', true)
+            ->whereIn('code', $codesToCheck)
+            ->count();
+
+        if ($validCodeCount !== count($codesToCheck)) {
+            throw new DomainValidationException('Satu atau lebih kode akun COA pada mapping rule tidak ditemukan atau tidak aktif di workspace ini.');
+        }
+
         $rule = StreamMappingRule::query()->updateOrCreate(
             [
-                'tenant_id' => $ctx->tenantId(),
+                'tenant_id' => $tenantId,
                 'event_type' => trim($validated['event_type']),
             ],
             array_merge($validated, [
@@ -136,7 +157,7 @@ class StreamController
         }
 
         $ref = 'POS-'.now()->format('Ymd-His').'-'.strtoupper(Str::random(3));
-        $subtotal = (int) ($request->input('subtotal') ?: 350000);
+        $subtotal = max(10000, (int) ($request->input('subtotal') ?: 350000));
         $ppn = (int) round($subtotal * 0.11);
         $total = $subtotal + $ppn;
 

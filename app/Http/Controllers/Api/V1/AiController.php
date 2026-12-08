@@ -2,11 +2,13 @@
 
 namespace App\Http\Controllers\Api\V1;
 
+use App\Exceptions\DomainValidationException;
 use App\Models\AiExtractionJob;
 use App\Services\Ledger\GeminiAccountingService;
 use App\Services\Ledger\TenantContext;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 
 class AiController
 {
@@ -35,6 +37,10 @@ class AiController
             'receipt_text' => ['nullable', 'string', 'max:5000'],
             'auto_post' => ['nullable', 'boolean'],
         ]);
+
+        if ($ctx->role() === 'staff') {
+            $validated['auto_post'] = false;
+        }
 
         $result = $gemini->extractReceipt($ctx->tenantId(), $validated, (string) $request->user()?->id);
 
@@ -96,9 +102,17 @@ class AiController
 
     public function rejectJob(string $id): JsonResponse
     {
-        $job = AiExtractionJob::query()->findOrFail($id);
-        $job->update(['status' => 'rejected']);
+        $rejected = DB::transaction(static function () use ($id): AiExtractionJob {
+            $job = AiExtractionJob::query()->lockForUpdate()->findOrFail($id);
+            if ($job->status !== 'completed') {
+                throw new DomainValidationException('Hanya job AI berstatus completed yang dapat ditolak.');
+            }
 
-        return response()->json(['data' => $job]);
+            $job->update(['status' => 'rejected']);
+
+            return $job->fresh();
+        });
+
+        return response()->json(['data' => $rejected]);
     }
 }

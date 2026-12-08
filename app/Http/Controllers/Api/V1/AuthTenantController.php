@@ -40,7 +40,7 @@ class AuthTenantController
 
     public function demoSession(DemoWorkspaceSeederService $demoSeeder): JsonResponse
     {
-        if (! config('ledger.demo_enabled')) {
+        if (! config('ledger.demo_enabled') || app()->isProduction()) {
             return response()->json(['message' => 'Demo session dinonaktifkan pada environment ini.'], 403);
         }
 

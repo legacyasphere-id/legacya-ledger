@@ -15,17 +15,7 @@ use Illuminate\Support\Str;
 class JournalPostingService
 {
     /**
-     * Post an immutable, balanced double-entry journal in integer IDR.
-     *
-     * @param array{
-     *   entry_date: string,
-     *   source_type?: string,
-     *   source_id?: string|null,
-     *   stream_event_id?: string|null,
-     *   memo?: string|null,
-     *   reversal_of_id?: string|null,
-     *   lines: array<int, array{account_id: string, contact_id?: string|null, description?: string|null, debit: int|string, credit: int|string}>
-     * } $payload
+     * @param array<string, mixed> $payload
      */
     public function post(string $tenantId, array $payload, ?string $actorId = null): JournalEntry
     {
@@ -99,10 +89,8 @@ class JournalPostingService
         }
 
         return DB::transaction(function () use ($tenantId, $entryDate, $payload, $normalizedLines, $accountIds, $totalDebit, $totalCredit, $actorId): JournalEntry {
-            // 1. Check fiscal period lock
             $this->assertOpenFiscalPeriod($tenantId, $entryDate);
 
-            // 2. Verify all referenced accounts belong to this tenant and are active
             $uniqueAccountIds = array_values(array_unique($accountIds));
             $validCount = Account::withoutGlobalScopes()
                 ->where('tenant_id', $tenantId)
@@ -127,9 +115,9 @@ class JournalPostingService
                 'source_id' => $payload['source_id'] ?? null,
                 'stream_event_id' => $payload['stream_event_id'] ?? null,
                 'memo' => isset($payload['memo']) ? Str::limit(trim((string) $payload['memo']), 250, '') : null,
-                'status' => 'posted',
+                'status' => 'draft',
                 'reversal_of_id' => $payload['reversal_of_id'] ?? null,
-                'posted_at' => now(),
+                'posted_at' => null,
                 'created_by' => $actorId,
             ]);
 
@@ -144,6 +132,11 @@ class JournalPostingService
                     'credit' => $lineData['credit'],
                 ]);
             }
+
+            $entry->update([
+                'status' => 'posted',
+                'posted_at' => now(),
+            ]);
 
             StreamOutbox::withoutGlobalScopes()->create([
                 'tenant_id' => $tenantId,
@@ -166,50 +159,52 @@ class JournalPostingService
         });
     }
 
-    /**
-     * Reverse a posted journal entry by creating a mirrored reversal entry.
-     */
     public function reverse(JournalEntry $entry, string $reversalDate, string $reason = '', ?string $actorId = null): JournalEntry
     {
-        if ($entry->status !== 'posted') {
-            throw new DomainValidationException('Hanya jurnal berstatus posted yang dapat di-reverse.', [
-                'status' => ['Jurnal sudah pernah di-reverse atau masih berstatus draft.'],
-            ]);
-        }
-
         $normalizedDate = $this->normalizeDate($reversalDate);
 
         return DB::transaction(function () use ($entry, $normalizedDate, $reason, $actorId): JournalEntry {
-            $lines = $entry->lines()->withoutGlobalScopes()->get();
+            $locked = JournalEntry::withoutGlobalScopes()
+                ->where('tenant_id', $entry->tenant_id)
+                ->lockForUpdate()
+                ->findOrFail($entry->id);
+
+            if ($locked->status !== 'posted') {
+                throw new DomainValidationException('Hanya jurnal berstatus posted yang dapat di-reverse.', [
+                    'status' => ['Jurnal sudah pernah di-reverse atau masih berstatus draft.'],
+                ]);
+            }
+
+            $lines = $locked->lines()->withoutGlobalScopes()->get();
             $mirroredLines = $lines->map(static fn (JournalLine $line): array => [
                 'account_id' => $line->account_id,
                 'contact_id' => $line->contact_id,
-                'description' => 'Reversal: '.($line->description ?: $entry->entry_no),
+                'description' => 'Reversal: '.($line->description ?: $locked->entry_no),
                 'debit' => (int) $line->credit,
                 'credit' => (int) $line->debit,
             ])->all();
 
-            $memo = trim("Reversal {$entry->entry_no}".($reason !== '' ? ": {$reason}" : ''));
+            $memo = trim("Reversal {$locked->entry_no}".($reason !== '' ? ": {$reason}" : ''));
 
             $reversalEntry = $this->post(
-                $entry->tenant_id,
+                $locked->tenant_id,
                 [
                     'entry_date' => $normalizedDate,
                     'source_type' => 'reversal',
-                    'source_id' => $entry->id,
-                    'reversal_of_id' => $entry->id,
+                    'source_id' => $locked->id,
+                    'reversal_of_id' => $locked->id,
                     'memo' => $memo,
                     'lines' => $mirroredLines,
                 ],
                 $actorId,
             );
 
-            $entry->allowReversalTransition = true;
-            $entry->update([
+            $locked->allowReversalTransition = true;
+            $locked->update([
                 'status' => 'reversed',
                 'reversed_by_id' => $reversalEntry->id,
             ]);
-            $entry->allowReversalTransition = false;
+            $locked->allowReversalTransition = false;
 
             return $reversalEntry;
         });

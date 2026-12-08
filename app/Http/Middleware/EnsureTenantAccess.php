@@ -11,6 +11,8 @@ use Symfony\Component\HttpFoundation\Response;
 
 class EnsureTenantAccess
 {
+    private const INTERACTIVE_ROLES = ['owner', 'accountant', 'staff'];
+
     public function handle(Request $request, Closure $next): Response
     {
         app(TenantContext::class)->clear();
@@ -20,7 +22,7 @@ class EnsureTenantAccess
             return response()->json(['message' => 'Unauthenticated.'], 401);
         }
 
-        $tenantId = trim((string) ($request->header('X-Tenant-Id') ?: $request->query('tenant_id', '')));
+        $tenantId = trim((string) $request->header('X-Tenant-Id', ''));
         if ($tenantId === '') {
             return response()->json([
                 'message' => 'Header X-Tenant-Id wajib dikirim pada setiap request workspace.',
@@ -33,9 +35,9 @@ class EnsureTenantAccess
             ->where('is_active', true)
             ->first();
 
-        if (! $membership) {
+        if (! $membership || ! in_array((string) $membership->role, self::INTERACTIVE_ROLES, true)) {
             return response()->json([
-                'message' => 'Forbidden: Anda tidak memiliki akses ke tenant ini.',
+                'message' => 'Forbidden: Anda tidak memiliki akses interaktif ke tenant ini.',
             ], 403);
         }
 

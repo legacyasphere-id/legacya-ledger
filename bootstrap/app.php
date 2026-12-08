@@ -17,6 +17,7 @@ return Application::configure(basePath: dirname(__DIR__))
     ->withMiddleware(function (Middleware $middleware): void {
         $middleware->alias([
             'tenant' => \App\Http\Middleware\EnsureTenantAccess::class,
+            'tenant.role' => \App\Http\Middleware\EnsureTenantRole::class,
             'stream.hmac' => \App\Http\Middleware\StreamSignatureMiddleware::class,
         ]);
     })

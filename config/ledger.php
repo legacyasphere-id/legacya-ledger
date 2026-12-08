@@ -1,7 +1,7 @@
 <?php
 
 return [
-    'demo_enabled' => (bool) env('LEDGER_DEMO_ENABLED', true),
+    'demo_enabled' => filter_var(env('LEDGER_DEMO_ENABLED', false), FILTER_VALIDATE_BOOL),
 
     'stream' => [
         'replay_tolerance_seconds' => (int) env('STREAM_REPLAY_TOLERANCE_SECONDS', 300),

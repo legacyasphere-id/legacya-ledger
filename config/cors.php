@@ -18,7 +18,10 @@ return [
         'Content-Type',
         'Origin',
         'X-Requested-With',
-        'X-Unlock-Token',
+        'X-Tenant-Id',
+        'X-Legacya-Source',
+        'X-Legacya-Timestamp',
+        'X-Legacya-Signature',
     ],
 
     'exposed_headers' => [

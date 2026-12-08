@@ -14,7 +14,7 @@ class StreamSignatureMiddleware
 {
     public function handle(Request $request, Closure $next): Response
     {
-        $sourceApp = trim((string) $request->header('X-Legacya-Source'));
+        $sourceApp = strtolower(trim((string) $request->header('X-Legacya-Source')));
         $timestampHeader = trim((string) $request->header('X-Legacya-Timestamp'));
         $signatureHeader = trim((string) $request->header('X-Legacya-Signature'));
 
@@ -43,6 +43,12 @@ class StreamSignatureMiddleware
         if (! is_array($decoded) || empty($decoded['tenant_id']) || ! is_string($decoded['tenant_id'])) {
             return response()->json([
                 'message' => 'Invalid stream JSON envelope or missing tenant_id.',
+            ], 401);
+        }
+
+        if (isset($decoded['source_app']) && (! is_string($decoded['source_app']) || strtolower(trim($decoded['source_app'])) !== $sourceApp)) {
+            return response()->json([
+                'message' => 'Stream envelope source_app does not match X-Legacya-Source header.',
             ], 401);
         }
 

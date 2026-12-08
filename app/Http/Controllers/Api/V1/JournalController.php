@@ -40,9 +40,19 @@ class JournalController
 
     public function store(Request $request, TenantContext $ctx, JournalPostingService $service): JsonResponse
     {
+        $manualPayload = [
+            'entry_date' => (string) $request->input('entry_date', ''),
+            'memo' => $request->input('memo'),
+            'lines' => $request->input('lines', []),
+            'source_type' => 'manual',
+            'source_id' => null,
+            'stream_event_id' => null,
+            'reversal_of_id' => null,
+        ];
+
         $entry = $service->post(
             $ctx->tenantId(),
-            $request->all(),
+            $manualPayload,
             (string) $request->user()?->id,
         );
 

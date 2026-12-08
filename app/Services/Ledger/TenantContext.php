@@ -50,6 +50,8 @@ class TenantContext
 
     public function role(): string
     {
-        return (string) ($this->membership?->role ?? 'owner');
+        $role = trim((string) ($this->membership?->role ?? ''));
+
+        return $role !== '' ? $role : 'api_stream';
     }
 }
