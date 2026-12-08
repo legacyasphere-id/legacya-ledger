@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
+import { Download, FileText } from 'lucide-vue-next'
 import FinancialStatementTable from '@/components/FinancialStatementTable.vue'
 import { apiRequest } from '@/api/client'
 import { sessionState } from '@/stores/session'
 import type { AccountItem, StatementSection } from '@/types/ledger'
 import { formatIdr } from '@/utils/format'
+import { t } from '@/utils/i18n'
 
 const route = useRoute()
 
@@ -22,7 +24,22 @@ const cfData = ref<any>(null)
 const glData = ref<any>(null)
 
 const loading = ref(true)
+const exporting = ref<'csv' | 'pdf' | null>(null)
 const error = ref('')
+
+const activeTenant = computed(() =>
+  sessionState.tenants.find((tn) => tn.id === sessionState.activeTenantId) || null,
+)
+
+const isIfrs = computed(() => activeTenant.value?.accounting_standard === 'ifrs')
+
+const reportSlugMap: Record<'pl' | 'bs' | 'tb' | 'cf' | 'gl', string> = {
+  pl: 'profit-loss',
+  bs: 'balance-sheet',
+  tb: 'trial-balance',
+  cf: 'cash-flow',
+  gl: 'general-ledger',
+}
 
 async function loadReport(): Promise<void> {
   if (!sessionState.activeTenantId) return
@@ -62,6 +79,56 @@ async function loadReport(): Promise<void> {
   }
 }
 
+async function handleExport(format: 'csv' | 'pdf'): Promise<void> {
+  if (!sessionState.activeTenantId || exporting.value) return
+  exporting.value = format
+  error.value = ''
+  try {
+    const slug = reportSlugMap[activeTab.value]
+    const params = new URLSearchParams({
+      format,
+      from: fromDate.value,
+      to: toDate.value,
+      as_of: toDate.value,
+    })
+    if (activeTab.value === 'gl' && selectedAccountId.value) {
+      params.set('account_id', selectedAccountId.value)
+    }
+
+    const headers: Record<string, string> = {}
+    if (sessionState.token) {
+      headers.Authorization = `Bearer ${sessionState.token}`
+    }
+    if (sessionState.activeTenantId) {
+      headers['X-Tenant-Id'] = sessionState.activeTenantId
+    }
+
+    const resp = await fetch(`/api/v1/reports/${slug}/export?${params.toString()}`, { headers })
+    if (!resp.ok) {
+      const errJson = await resp.json().catch(() => ({}))
+      throw new Error(errJson?.message || `Ekspor gagal (HTTP ${resp.status})`)
+    }
+
+    const blob = await resp.blob()
+    const disposition = resp.headers.get('Content-Disposition') || ''
+    const match = disposition.match(/filename="?([^"]+)"?/)
+    const filename = match?.[1] || `legacya-${slug}-${toDate.value}.${format}`
+
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = filename
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    URL.revokeObjectURL(url)
+  } catch (e: any) {
+    error.value = e?.message || 'Gagal mengekspor laporan.'
+  } finally {
+    exporting.value = null
+  }
+}
+
 function drillDownToGl(accountId: string): void {
   selectedAccountId.value = accountId
   activeTab.value = 'gl'
@@ -71,21 +138,21 @@ const plSections = computed<StatementSection[]>(() => {
   if (!plData.value) return []
   return [
     {
-      title: '4xxx - Pendapatan Usaha',
+      title: isIfrs.value ? '4xxx - Operating Revenue' : '4xxx - Pendapatan Usaha',
       rows: plData.value.revenue.accounts,
-      totalLabel: 'Total Pendapatan',
+      totalLabel: isIfrs.value ? 'Total Revenue' : 'Total Pendapatan',
       totalAmount: plData.value.total_revenue,
     },
     {
-      title: '5xxx - Harga Pokok Penjualan (HPP)',
+      title: isIfrs.value ? '5xxx - Cost of Goods Sold (COGS)' : '5xxx - Harga Pokok Penjualan (HPP)',
       rows: plData.value.cogs.accounts,
-      totalLabel: 'Total HPP',
+      totalLabel: isIfrs.value ? 'Total COGS' : 'Total HPP',
       totalAmount: plData.value.total_cogs,
     },
     {
-      title: '6xxx - Beban Operasional',
+      title: isIfrs.value ? '6xxx - Operating Expenses' : '6xxx - Beban Operasional',
       rows: plData.value.expenses.accounts,
-      totalLabel: 'Total Beban Operasional',
+      totalLabel: isIfrs.value ? 'Total Operating Expenses' : 'Total Beban Operasional',
       totalAmount: plData.value.total_expenses,
     },
   ]
@@ -96,27 +163,27 @@ const bsSections = computed<StatementSection[]>(() => {
   const equityRows = [
     ...bsData.value.equity.accounts,
     {
-      name: 'Laba / (Rugi) Periode Berjalan',
+      name: isIfrs.value ? 'Current Period Earnings' : 'Laba / (Rugi) Periode Berjalan',
       amount: bsData.value.equity.current_earnings,
     },
   ]
   return [
     {
-      title: '1xxx - Aset (Aktiva)',
+      title: isIfrs.value ? '1xxx - Assets' : '1xxx - Aset (Aktiva)',
       rows: bsData.value.assets.accounts,
-      totalLabel: 'Total Aset',
+      totalLabel: isIfrs.value ? 'Total Assets' : 'Total Aset',
       totalAmount: bsData.value.total_assets,
     },
     {
-      title: '2xxx - Kewajiban (Liabilitas)',
+      title: isIfrs.value ? '2xxx - Liabilities' : '2xxx - Kewajiban (Liabilitas)',
       rows: bsData.value.liabilities.accounts,
-      totalLabel: 'Total Kewajiban',
+      totalLabel: isIfrs.value ? 'Total Liabilities' : 'Total Kewajiban',
       totalAmount: bsData.value.total_liabilities,
     },
     {
-      title: '3xxx - Ekuitas',
+      title: isIfrs.value ? '3xxx - Equity' : '3xxx - Ekuitas',
       rows: equityRows,
-      totalLabel: 'Total Ekuitas',
+      totalLabel: isIfrs.value ? 'Total Equity' : 'Total Ekuitas',
       totalAmount: bsData.value.total_equity,
     },
   ]
@@ -130,9 +197,11 @@ watch([() => sessionState.versionCounter, activeTab, fromDate, toDate, selectedA
   <div class="space-y-6">
     <header class="flex flex-wrap items-center justify-between gap-3">
       <div>
-        <h1 class="text-xl font-bold text-slate-900">Laporan Keuangan Real-Time (PSAK)</h1>
+        <h1 class="text-xl font-bold text-slate-900">
+          {{ isIfrs ? t('reportsTitleIfrs') : t('reportsTitlePsak') }}
+        </h1>
         <p class="text-xs text-slate-500 mt-0.5">
-          Klik akun mana pun pada Laba Rugi atau Neraca untuk menelusuri mutasi Buku Besar (General Ledger).
+          {{ t('reportsSubtitle') }}
         </p>
       </div>
 
@@ -140,42 +209,68 @@ watch([() => sessionState.versionCounter, activeTab, fromDate, toDate, selectedA
         <input v-model="fromDate" type="date" class="text-xs font-mono border border-slate-200 rounded-xl px-3 py-1.5 bg-white" />
         <span class="text-xs text-slate-400">s/d</span>
         <input v-model="toDate" type="date" class="text-xs font-mono border border-slate-200 rounded-xl px-3 py-1.5 bg-white" />
+
+        <button
+          type="button"
+          data-testid="export-csv-btn"
+          :disabled="loading || exporting !== null"
+          class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+          @click="handleExport('csv')"
+        >
+          <Download class="w-3.5 h-3.5 text-brand" />
+          {{ exporting === 'csv' ? 'CSV...' : t('exportCsvBtn') }}
+        </button>
+
+        <button
+          type="button"
+          data-testid="export-pdf-btn"
+          :disabled="loading || exporting !== null"
+          class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-50"
+          @click="handleExport('pdf')"
+        >
+          <FileText class="w-3.5 h-3.5" />
+          {{ exporting === 'pdf' ? 'PDF...' : t('exportPdfBtn') }}
+        </button>
       </div>
     </header>
 
     <!-- Report Switcher Tabs -->
     <div class="inline-flex flex-wrap rounded-xl border border-slate-200 bg-white p-1 text-xs font-semibold gap-1">
       <button
-        v-for="t in [
+        v-for="tabItem in [
           { key: 'bs', label: 'Neraca (Balance Sheet)' },
           { key: 'pl', label: 'Laba Rugi (P&L)' },
-          { key: 'tb', label: 'Neraca Saldo' },
-          { key: 'cf', label: 'Arus Kas' },
+          { key: 'tb', label: 'Neraca Saldo (Trial Balance)' },
+          { key: 'cf', label: 'Arus Kas (Cash Flow)' },
           { key: 'gl', label: 'Buku Besar (GL)' },
         ]"
-        :key="t.key"
+        :key="tabItem.key"
         type="button"
         class="px-3.5 py-1.5 rounded-lg transition-colors"
-        :class="activeTab === t.key ? 'bg-brand text-white' : 'text-slate-600 hover:bg-slate-50'"
-        @click="activeTab = t.key as any"
+        :class="activeTab === tabItem.key ? 'bg-brand text-white' : 'text-slate-600 hover:bg-slate-50'"
+        @click="activeTab = tabItem.key as any"
       >
-        {{ t.label }}
+        {{ tabItem.label }}
       </button>
     </div>
 
     <!-- Balance Sheet -->
     <FinancialStatementTable
       v-if="activeTab === 'bs'"
-      title="Laporan Posisi Keuangan (Neraca)"
-      :subtitle="`Posisi per tanggal ${toDate}`"
+      :title="isIfrs ? 'Statement of Financial Position (Balance Sheet)' : 'Laporan Posisi Keuangan (Neraca)'"
+      :subtitle="`As of ${toDate}`"
       :sections="bsSections"
-      grand-total-label="Total Kewajiban + Ekuitas"
+      :grand-total-label="isIfrs ? 'Total Liabilities + Equity' : 'Total Kewajiban + Ekuitas'"
       :grand-total-amount="bsData?.liabilities_and_equity"
       :balanced-check="
         bsData
           ? {
               isBalanced: bsData.is_balanced,
-              label: bsData.is_balanced ? 'Balanced: Aset = Kewajiban + Ekuitas' : `Selisih: ${formatIdr(bsData.discrepancy)}`,
+              label: bsData.is_balanced
+                ? isIfrs
+                  ? 'Balanced: Assets = Liabilities + Equity'
+                  : 'Balanced: Aset = Kewajiban + Ekuitas'
+                : `Discrepancy: ${formatIdr(bsData.discrepancy)}`,
             }
           : null
       "
@@ -188,10 +283,10 @@ watch([() => sessionState.versionCounter, activeTab, fromDate, toDate, selectedA
     <!-- Profit & Loss -->
     <FinancialStatementTable
       v-else-if="activeTab === 'pl'"
-      title="Laporan Laba Rugi (Profit & Loss)"
-      :subtitle="`Periode ${fromDate} s/d ${toDate}`"
+      :title="isIfrs ? 'Statement of Profit or Loss' : 'Laporan Laba Rugi (Profit & Loss)'"
+      :subtitle="`Period ${fromDate} to ${toDate}`"
       :sections="plSections"
-      grand-total-label="Laba / (Rugi) Bersih"
+      :grand-total-label="isIfrs ? 'Net Profit / (Loss)' : 'Laba / (Rugi) Bersih'"
       :grand-total-amount="plData?.net_income"
       :loading="loading"
       :error="error"
@@ -201,7 +296,7 @@ watch([() => sessionState.versionCounter, activeTab, fromDate, toDate, selectedA
 
     <!-- Trial Balance -->
     <section v-else-if="activeTab === 'tb'" class="bg-white border border-slate-200 rounded-2xl p-5 overflow-x-auto">
-      <h2 class="text-base font-bold text-slate-900 mb-4">Neraca Saldo per {{ toDate }}</h2>
+      <h2 class="text-base font-bold text-slate-900 mb-4">Trial Balance ({{ toDate }})</h2>
       <div v-if="loading" class="h-32 bg-slate-100 rounded-xl animate-pulse" />
       <table v-else-if="tbData" class="w-full text-left text-xs">
         <thead>
@@ -227,7 +322,7 @@ watch([() => sessionState.versionCounter, activeTab, fromDate, toDate, selectedA
         </tbody>
         <tfoot>
           <tr class="border-t-2 border-slate-300 font-bold text-slate-900">
-            <td colspan="2" class="py-3 px-3">Total Neraca Saldo</td>
+            <td colspan="2" class="py-3 px-3">Total Trial Balance</td>
             <td class="py-3 px-3 text-right font-mono tabular-nums">{{ formatIdr(tbData.total_debit) }}</td>
             <td class="py-3 px-3 text-right font-mono tabular-nums">{{ formatIdr(tbData.total_credit) }}</td>
           </tr>
@@ -237,23 +332,23 @@ watch([() => sessionState.versionCounter, activeTab, fromDate, toDate, selectedA
 
     <!-- Cash Flow -->
     <section v-else-if="activeTab === 'cf'" class="bg-white border border-slate-200 rounded-2xl p-5">
-      <h2 class="text-base font-bold text-slate-900 mb-4">Ringkasan Arus Kas ({{ fromDate }} s/d {{ toDate }})</h2>
+      <h2 class="text-base font-bold text-slate-900 mb-4">Cash Flow Summary ({{ fromDate }} to {{ toDate }})</h2>
       <div v-if="loading" class="h-32 bg-slate-100 rounded-xl animate-pulse" />
       <div v-else-if="cfData" class="grid grid-cols-1 sm:grid-cols-4 gap-4">
         <div class="p-4 rounded-xl bg-slate-50 border border-slate-200">
-          <p class="text-xs text-slate-500">Kas Awal</p>
+          <p class="text-xs text-slate-500">Kas Awal / Opening</p>
           <p class="mt-1 text-base font-bold font-mono tabular-nums">{{ formatIdr(cfData.opening_cash) }}</p>
         </div>
         <div class="p-4 rounded-xl bg-emerald-50/70 border border-emerald-200">
-          <p class="text-xs text-emerald-700">Arus Kas Masuk</p>
+          <p class="text-xs text-emerald-700">Arus Kas Masuk / Inflows</p>
           <p class="mt-1 text-base font-bold font-mono tabular-nums text-emerald-800">{{ formatIdr(cfData.inflows) }}</p>
         </div>
         <div class="p-4 rounded-xl bg-amber-50/70 border border-amber-200">
-          <p class="text-xs text-amber-700">Arus Kas Keluar</p>
+          <p class="text-xs text-amber-700">Arus Kas Keluar / Outflows</p>
           <p class="mt-1 text-base font-bold font-mono tabular-nums text-amber-800">{{ formatIdr(cfData.outflows) }}</p>
         </div>
         <div class="p-4 rounded-xl bg-brand-light border border-brand/20">
-          <p class="text-xs text-brand-dark font-semibold">Saldo Kas Akhir</p>
+          <p class="text-xs text-brand-dark font-semibold">Saldo Kas Akhir / Closing</p>
           <p class="mt-1 text-base font-bold font-mono tabular-nums text-slate-900">{{ formatIdr(cfData.closing_cash) }}</p>
         </div>
       </div>
@@ -276,8 +371,8 @@ watch([() => sessionState.versionCounter, activeTab, fromDate, toDate, selectedA
       <div v-if="loading" class="h-32 bg-slate-100 rounded-xl animate-pulse" />
       <template v-else-if="glData">
         <div class="flex flex-wrap items-center justify-between text-xs bg-slate-50 p-3 rounded-xl border border-slate-200">
-          <span>Saldo Awal: <strong class="font-mono tabular-nums">{{ formatIdr(glData.opening_balance) }}</strong></span>
-          <span>Saldo Akhir: <strong class="font-mono tabular-nums text-brand-dark">{{ formatIdr(glData.closing_balance) }}</strong></span>
+          <span>Opening Balance: <strong class="font-mono tabular-nums">{{ formatIdr(glData.opening_balance) }}</strong></span>
+          <span>Closing Balance: <strong class="font-mono tabular-nums text-brand-dark">{{ formatIdr(glData.closing_balance) }}</strong></span>
         </div>
 
         <div v-if="glData.lines.length === 0" class="py-8 text-center text-xs text-slate-500">

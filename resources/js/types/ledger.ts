@@ -4,6 +4,10 @@ export interface TenantSummary {
   slug: string
   npwp: string | null
   base_currency: string
+  accounting_standard?: 'psak' | 'ifrs'
+  locale?: 'id' | 'en'
+  plan?: 'starter' | 'growth' | 'enterprise'
+  subscription_status?: 'trialing' | 'active' | 'past_due' | 'canceled'
   role?: string
 }
 
@@ -45,6 +49,19 @@ export interface JournalEntryItem {
   total_debit: number
   total_credit: number
   lines: JournalLineItem[]
+}
+
+export interface RecurringJournalTemplateItem {
+  id: string
+  name: string
+  frequency: 'daily' | 'weekly' | 'monthly' | 'quarterly' | 'yearly'
+  next_run_date: string
+  last_run_at: string | null
+  last_journal_entry_id: string | null
+  memo: string | null
+  lines_json: JournalLineItem[]
+  is_active: boolean
+  created_at?: string
 }
 
 export interface ContactItem {
@@ -101,7 +118,42 @@ export interface StreamOutboxItem {
   payload_json: Record<string, unknown>
   status: 'pending' | 'delivered' | 'dead_letter'
   attempts: number
+  next_attempt_at?: string | null
+  delivered_at?: string | null
+  last_http_status?: number | null
+  last_error?: string | null
   created_at: string
+}
+
+export interface StreamSubscriptionItem {
+  id: string
+  label: string
+  target_url: string
+  subscribed_events: string[]
+  secret_hint: string
+  is_active: boolean
+  last_delivered_at: string | null
+  last_error: string | null
+}
+
+export interface BillingStatusSummary {
+  tenant_id: string
+  plan: 'starter' | 'growth' | 'enterprise'
+  plan_label: string
+  subscription_status: 'trialing' | 'active' | 'past_due' | 'canceled'
+  external_subscription_id: string | null
+  billing_renews_at: string | null
+  enforced: boolean
+  limits: {
+    max_monthly_journals: number | null
+    max_webhook_subscriptions: number | null
+    max_recurring_templates: number | null
+  }
+  usage: {
+    monthly_journals: number
+    active_webhook_subscriptions: number
+    active_recurring_templates: number
+  }
 }
 
 export interface AiExtractionJobItem {

@@ -19,6 +19,8 @@ class JournalPostingService
      */
     public function post(string $tenantId, array $payload, ?string $actorId = null): JournalEntry
     {
+        app(BillingPlanService::class)->assertCanPostJournal($tenantId);
+
         $entryDate = $this->normalizeDate((string) ($payload['entry_date'] ?? ''));
         $lines = $payload['lines'] ?? [];
 

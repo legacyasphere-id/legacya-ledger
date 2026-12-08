@@ -34,6 +34,12 @@ class DemoWorkspaceSeederService
 
         $existingPrimary = Tenant::query()->where('slug', 'nusantara-roastery')->first();
         if ($existingPrimary) {
+            $this->onboarding->syncStarterStreamRules($existingPrimary);
+            $secondary = Tenant::query()->where('slug', 'klinik-sehat-mandiri')->first();
+            if ($secondary) {
+                $this->onboarding->syncStarterStreamRules($secondary);
+            }
+
             return ['user' => $user, 'primary_tenant' => $existingPrimary];
         }
 

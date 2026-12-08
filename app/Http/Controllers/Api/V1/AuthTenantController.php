@@ -6,6 +6,7 @@ use App\Models\Tenant;
 use App\Models\TenantMembership;
 use App\Models\User;
 use App\Services\Ledger\DemoWorkspaceSeederService;
+use App\Services\Ledger\TenantContext;
 use App\Services\Ledger\TenantOnboardingService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -91,6 +92,8 @@ class AuthTenantController
             'npwp' => ['nullable', 'string', 'max:30'],
             'base_currency' => ['nullable', 'string', 'size:3'],
             'fiscal_year_start_month' => ['nullable', 'integer', 'min:1', 'max:12'],
+            'accounting_standard' => ['nullable', 'in:psak,ifrs'],
+            'locale' => ['nullable', 'in:id,en'],
         ]);
 
         /** @var User $user */
@@ -98,6 +101,20 @@ class AuthTenantController
         $tenant = $onboarding->provision($user, $validated);
 
         return response()->json(['data' => $tenant], 201);
+    }
+
+    public function updatePreferences(Request $request, TenantContext $ctx): JsonResponse
+    {
+        $validated = $request->validate([
+            'locale' => ['required', 'in:id,en'],
+        ]);
+
+        $tenant = $ctx->tenant();
+        $tenant->update([
+            'locale' => $validated['locale'],
+        ]);
+
+        return response()->json(['data' => $tenant->fresh()]);
     }
 
     /**
@@ -117,6 +134,10 @@ class AuthTenantController
                 'slug' => $m->tenant->slug,
                 'npwp' => $m->tenant->npwp,
                 'base_currency' => $m->tenant->base_currency,
+                'accounting_standard' => $m->tenant->accounting_standard ?: 'psak',
+                'locale' => $m->tenant->locale ?: 'id',
+                'plan' => $m->tenant->plan ?: 'starter',
+                'subscription_status' => $m->tenant->subscription_status ?: 'trialing',
                 'role' => $m->role,
             ])
             ->values()

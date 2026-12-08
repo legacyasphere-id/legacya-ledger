@@ -3,11 +3,13 @@
 use App\Http\Controllers\Api\V1\AccountController;
 use App\Http\Controllers\Api\V1\AiController;
 use App\Http\Controllers\Api\V1\AuthTenantController;
+use App\Http\Controllers\Api\V1\BillingController;
 use App\Http\Controllers\Api\V1\ContactController;
 use App\Http\Controllers\Api\V1\DashboardController;
 use App\Http\Controllers\Api\V1\DocumentController;
 use App\Http\Controllers\Api\V1\FiscalPeriodController;
 use App\Http\Controllers\Api\V1\JournalController;
+use App\Http\Controllers\Api\V1\RecurringJournalController;
 use App\Http\Controllers\Api\V1\ReportController;
 use App\Http\Controllers\Api\V1\StreamController;
 use Illuminate\Support\Facades\Route;
@@ -28,6 +30,10 @@ Route::prefix('v1')->group(function (): void {
     Route::post('/streams/events', [StreamController::class, 'ingest'])
         ->middleware(['throttle:ledger-stream', 'stream.hmac']);
 
+    // SaaS Billing Webhook Adapter (Lemon Squeezy / Stripe HMAC-SHA256 verified)
+    Route::post('/billing/webhook', [BillingController::class, 'webhook'])
+        ->middleware('throttle:ledger-stream');
+
     // Authenticated routes (user-level)
     Route::middleware('auth:sanctum')->group(function (): void {
         Route::get('/auth/me', [AuthTenantController::class, 'me']);
@@ -42,6 +48,7 @@ Route::prefix('v1')->group(function (): void {
             Route::get('/fiscal-periods', [FiscalPeriodController::class, 'index']);
             Route::get('/journals', [JournalController::class, 'index']);
             Route::get('/journals/{id}', [JournalController::class, 'show']);
+            Route::get('/recurring-journals', [RecurringJournalController::class, 'index']);
             Route::get('/contacts', [ContactController::class, 'index']);
             Route::get('/documents', [DocumentController::class, 'index']);
             Route::get('/reports/profit-loss', [ReportController::class, 'profitLoss']);
@@ -49,8 +56,11 @@ Route::prefix('v1')->group(function (): void {
             Route::get('/reports/trial-balance', [ReportController::class, 'trialBalance']);
             Route::get('/reports/general-ledger', [ReportController::class, 'generalLedger']);
             Route::get('/reports/cash-flow', [ReportController::class, 'cashFlow']);
+            Route::get('/reports/{report}/export', [ReportController::class, 'export']);
             Route::get('/streams/feed', [StreamController::class, 'feed']);
+            Route::get('/billing/status', [BillingController::class, 'status']);
             Route::get('/ai/jobs', [AiController::class, 'indexJobs']);
+            Route::patch('/tenants/preferences', [AuthTenantController::class, 'updatePreferences']);
 
             Route::middleware('throttle:ledger-ai')->group(function (): void {
                 Route::post('/ai/extract-receipt', [AiController::class, 'extractReceipt']);
@@ -67,6 +77,11 @@ Route::prefix('v1')->group(function (): void {
                 Route::delete('/journals/{id}', [JournalController::class, 'destroy']);
                 Route::post('/journals/{id}/reverse', [JournalController::class, 'reverse']);
 
+                Route::post('/recurring-journals', [RecurringJournalController::class, 'store']);
+                Route::patch('/recurring-journals/{id}', [RecurringJournalController::class, 'update']);
+                Route::delete('/recurring-journals/{id}', [RecurringJournalController::class, 'destroy']);
+                Route::post('/recurring-journals/{id}/run', [RecurringJournalController::class, 'run']);
+
                 Route::post('/contacts', [ContactController::class, 'store']);
                 Route::post('/documents', [DocumentController::class, 'store']);
                 Route::post('/documents/{id}/post', [DocumentController::class, 'post']);
@@ -74,6 +89,15 @@ Route::prefix('v1')->group(function (): void {
 
                 Route::get('/streams/rules', [StreamController::class, 'listRules']);
                 Route::post('/streams/rules', [StreamController::class, 'storeRule']);
+                Route::post('/streams/rules/sync-defaults', [StreamController::class, 'syncStarterRules']);
+
+                Route::get('/streams/subscriptions', [StreamController::class, 'listSubscriptions']);
+                Route::post('/streams/subscriptions', [StreamController::class, 'storeSubscription']);
+                Route::patch('/streams/subscriptions/{id}', [StreamController::class, 'updateSubscription']);
+                Route::delete('/streams/subscriptions/{id}', [StreamController::class, 'destroySubscription']);
+                Route::post('/streams/outbox/dispatch', [StreamController::class, 'dispatchOutbox']);
+                Route::post('/streams/outbox/{id}/retry', [StreamController::class, 'retryOutbox']);
+
                 Route::post('/streams/simulate', [StreamController::class, 'simulateEvent']);
 
                 Route::post('/ai/categorize-transactions', [AiController::class, 'categorizeTransactions'])

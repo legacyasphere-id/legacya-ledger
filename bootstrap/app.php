@@ -1,5 +1,6 @@
 <?php
 
+use App\Exceptions\BillingLimitException;
 use App\Exceptions\DomainValidationException;
 use App\Exceptions\ImmutableLedgerException;
 use Illuminate\Foundation\Application;
@@ -37,6 +38,15 @@ return Application::configure(basePath: dirname(__DIR__))
                     'message' => $e->getMessage(),
                     'error_code' => 'IMMUTABLE_LEDGER_VIOLATION',
                 ], 422);
+            }
+        });
+
+        $exceptions->render(function (BillingLimitException $e, Request $request) {
+            if ($request->expectsJson() || $request->is('api/*')) {
+                return response()->json([
+                    'message' => $e->getMessage(),
+                    'error_code' => $e->errorCode(),
+                ], 402);
             }
         });
     })->create();
