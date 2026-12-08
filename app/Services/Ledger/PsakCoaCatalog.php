@@ -68,6 +68,16 @@ class PsakCoaCatalog
                 'cogs_credit_account_code' => '1104',
             ],
             [
+                'event_type' => 'pos.shift_closed',
+                'description' => 'Rekap penutupan shift kasir POS beserta PPN Keluaran dan HPP otomatis',
+                'debit_account_code' => '1102',
+                'credit_account_code' => '4101',
+                'tax_account_code' => '2102',
+                'tax_side' => 'credit',
+                'cogs_debit_account_code' => '5101',
+                'cogs_credit_account_code' => '1104',
+            ],
+            [
                 'event_type' => 'po.received',
                 'description' => 'Penerimaan Purchase Order stok dari mini-erp ke Persediaan & Utang Usaha',
                 'debit_account_code' => '1104',

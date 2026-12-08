@@ -615,3 +615,141 @@ test('Invariant 6: preserves Assets === Liabilities + Equity balance sheet ident
     expect($gl['lines'])->not->toBeEmpty()
         ->and($gl['closing_balance'])->toBe(50000000 - 5000000 + 8880000 + 555000 - 1200000);
 });
+
+it('Invariant 7: ingests all 4 Phase 2 ecosystem events from legacya-pos and mini-erp into balanced PSAK journals', function () {
+    $ctx = provisionTestTenant('phase2@legacyasphere.id', 'PT Ekosistem Terpadu', 'ekosistem-terpadu');
+    $tenantId = $ctx['tenant']['id'];
+
+    $posSrc = $this->withHeaders($ctx['headers'])->postJson('/api/v1/streams/sources', [
+        'source_app' => 'legacya-pos',
+        'label' => 'Legacya POS Cashier',
+    ])->assertStatus(201)->json('data');
+
+    $erpSrc = $this->withHeaders($ctx['headers'])->postJson('/api/v1/streams/sources', [
+        'source_app' => 'mini-erp',
+        'label' => 'InventoryOS Warehouse',
+    ])->assertStatus(201)->json('data');
+
+    $sendSigned = function (string $sourceApp, string $secret, array $envelope) {
+        $rawBody = json_encode($envelope, JSON_UNESCAPED_SLASHES);
+        $ts = (string) now()->timestamp;
+        $sig = hash_hmac('sha256', $ts.'.'.$rawBody, $secret);
+
+        return $this->call('POST', '/api/v1/streams/events', [], [], [], [
+            'CONTENT_TYPE' => 'application/json',
+            'HTTP_ACCEPT' => 'application/json',
+            'HTTP_X_LEGACYA_SOURCE' => $sourceApp,
+            'HTTP_X_LEGACYA_TIMESTAMP' => $ts,
+            'HTTP_X_LEGACYA_SIGNATURE' => $sig,
+        ], $rawBody);
+    };
+
+    // 1. mini-erp: po.received (Subtotal 10,000,000 + PPN Masukan 1,100,000 = Utang Usaha 11,100,000)
+    $sendSigned('mini-erp', $erpSrc['signing_secret'], [
+        'event_id' => '01JEXPHASE2ERP000000000001',
+        'event_type' => 'po.received',
+        'schema_version' => '1.0',
+        'tenant_id' => $tenantId,
+        'source_app' => 'mini-erp',
+        'occurred_at' => '2026-12-08T10:00:00+07:00',
+        'idempotency_key' => 'erp:po:po-seed-001:rcv:mov-101',
+        'payload' => [
+            'external_ref' => 'PO-SEED-001-MOV-101',
+            'currency' => 'IDR',
+            'subtotal' => 10000000,
+            'tax_ppn' => 1100000,
+            'total' => 11100000,
+            'supplier_name' => 'TechVault Distributors',
+            'lines' => [
+                ['sku' => 'ELEC-SSD-001', 'name' => '2TB NVMe SSD', 'qty' => 5, 'unit_price' => 2000000, 'cogs_amount' => 10000000],
+            ],
+        ],
+    ])->assertStatus(201)->assertJsonPath('status', 'processed');
+
+    // 2. mini-erp: inventory.cogs_posted (Stock issue / HPP adjustment 1,500,000)
+    $sendSigned('mini-erp', $erpSrc['signing_secret'], [
+        'event_id' => '01JEXPHASE2ERP000000000002',
+        'event_type' => 'inventory.cogs_posted',
+        'schema_version' => '1.0',
+        'tenant_id' => $tenantId,
+        'source_app' => 'mini-erp',
+        'occurred_at' => '2026-12-08T11:00:00+07:00',
+        'idempotency_key' => 'erp:movement:mov-102',
+        'payload' => [
+            'external_ref' => 'MOV-102',
+            'currency' => 'IDR',
+            'subtotal' => 1500000,
+            'tax_ppn' => 0,
+            'total' => 1500000,
+            'cogs_total' => 1500000,
+            'movement_type' => 'issue',
+            'lines' => [
+                ['sku' => 'PRPH-KBD-001', 'name' => 'Mechanical Keyboard TKL', 'qty' => 1, 'unit_price' => 1500000, 'cogs_amount' => 1500000],
+            ],
+        ],
+    ])->assertStatus(201)->assertJsonPath('status', 'processed');
+
+    // 3. legacya-pos: pos.sale.completed (Subtotal 400,000 + PPN 44,000 = 444,000; COGS 160,000)
+    $sendSigned('legacya-pos', $posSrc['signing_secret'], [
+        'event_id' => '01JEXPHASE2POS000000000001',
+        'event_type' => 'pos.sale.completed',
+        'schema_version' => '1.0',
+        'tenant_id' => $tenantId,
+        'source_app' => 'legacya-pos',
+        'occurred_at' => '2026-12-08T12:00:00+07:00',
+        'idempotency_key' => 'pos:order:TXN-20261208-0001',
+        'payload' => [
+            'external_ref' => 'TXN-20261208-0001',
+            'currency' => 'IDR',
+            'subtotal' => 400000,
+            'tax_ppn' => 44000,
+            'total' => 444000,
+            'cogs_total' => 160000,
+            'payment_method' => 'qris',
+            'lines' => [
+                ['sku' => 'MENU-01', 'name' => 'Kopi Susu', 'qty' => 8, 'unit_price' => 50000, 'cogs_amount' => 160000],
+            ],
+        ],
+    ])->assertStatus(201)->assertJsonPath('status', 'processed');
+
+    // 4. legacya-pos: pos.shift_closed (Subtotal 600,000 + PPN 66,000 = 666,000; COGS 240,000)
+    $sendSigned('legacya-pos', $posSrc['signing_secret'], [
+        'event_id' => '01JEXPHASE2POS000000000002',
+        'event_type' => 'pos.shift_closed',
+        'schema_version' => '1.0',
+        'tenant_id' => $tenantId,
+        'source_app' => 'legacya-pos',
+        'occurred_at' => '2026-12-08T18:00:00+07:00',
+        'idempotency_key' => 'pos:shift:SHIFT-20261208-1800',
+        'payload' => [
+            'external_ref' => 'SHIFT-20261208-1800',
+            'currency' => 'IDR',
+            'subtotal' => 600000,
+            'tax_ppn' => 66000,
+            'total' => 666000,
+            'cogs_total' => 240000,
+            'transaction_count' => 12,
+            'payment_method' => 'mixed',
+            'lines' => [
+                ['sku' => 'POS-SHIFT-SUMMARY', 'name' => 'Shift Summary (12 orders)', 'qty' => 12, 'unit_price' => 50000, 'cogs_amount' => 240000],
+            ],
+        ],
+    ])->assertStatus(201)->assertJsonPath('status', 'processed');
+
+    $tb = $this->withHeaders($ctx['headers'])
+        ->getJson('/api/v1/reports/trial-balance?as_of=2026-12-31')
+        ->assertOk()
+        ->json('data');
+
+    expect($tb['is_balanced'])->toBeTrue()
+        ->and($tb['total_debit'])->toBe($tb['total_credit']);
+
+    $pl = $this->withHeaders($ctx['headers'])
+        ->getJson('/api/v1/reports/profit-loss?from=2026-12-01&to=2026-12-31')
+        ->assertOk()
+        ->json('data');
+
+    // Revenue = 400,000 + 600,000 = 1,000,000; COGS = 1,500,000 + 160,000 + 240,000 = 1,900,000
+    expect($pl['total_revenue'])->toBe(1000000)
+        ->and($pl['total_cogs'])->toBe(1900000);
+});
