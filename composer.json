@@ -48,6 +48,9 @@
             "@php artisan key:generate --ansi",
             "@php -r \"file_exists('database/database.sqlite') || touch('database/database.sqlite');\"",
             "@php artisan migrate --ansi"
+        ],
+        "vercel": [
+            "@php -r \"if (!is_file('public/build/manifest.json')) { passthru('npm ci --no-audit --no-fund && npm run build', $code); exit($code); }\""
         ]
     },
     "extra": {

@@ -1,8 +1,14 @@
 <?php
 
+use App\Models\Account;
+use App\Models\JournalEntry;
+use App\Models\StreamOutbox;
+use App\Models\StreamSubscription;
 use App\Models\Tenant;
 use App\Models\User;
+use App\Support\ServerlessRuntime;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\URL;
 
 uses(RefreshDatabase::class);
@@ -195,4 +201,139 @@ test('force_https configuration generates https urls for reverse-proxied deploym
     expect(url('/api/v1/billing/webhook'))->toStartWith('https://');
 
     URL::forceScheme(null);
+});
+
+test('serverless cron tick enforces CRON_SECRET bearer auth and executes outbox dispatch plus recurring journals', function (): void {
+    // 1. 503 when CRON_SECRET is unset
+    config()->set('ledger.cron_secret', '');
+
+    $this->getJson('/api/v1/cron/tick')
+        ->assertStatus(503)
+        ->assertJsonPath('status', 'unavailable');
+
+    // 2. 401 when Authorization header is missing or invalid
+    $cronSecret = 'vercel_cron_secret_test_token_2026_secure';
+    config()->set('ledger.cron_secret', $cronSecret);
+
+    $this->getJson('/api/v1/cron/tick')
+        ->assertStatus(401)
+        ->assertJsonPath('status', 'unauthorized');
+
+    $this->withHeader('Authorization', 'Bearer wrong_token_value')
+        ->getJson('/api/v1/cron/tick')
+        ->assertStatus(401)
+        ->assertJsonPath('status', 'unauthorized');
+
+    // 3. Seed a due recurring template + active webhook subscription and verify 200 execution counts
+    config()->set('ledger.stream.allow_private_webhooks', true);
+    Http::fake([
+        'http://127.0.0.1:5678/*' => Http::response(['received' => true], 200),
+    ]);
+
+    $ctx = createDeployTestWorkspace();
+    $tenantId = $ctx['tenant_id'];
+
+    $accounts = Account::withoutGlobalScopes()->where('tenant_id', $tenantId)->get()->keyBy('code');
+    $rentExpense = $accounts->get('5202') ?? $accounts->firstWhere('type', 'expense');
+    $bankAccount = $accounts->get('1102') ?? $accounts->firstWhere('type', 'asset');
+
+    $this->withHeaders($ctx['headers'])
+        ->postJson('/api/v1/recurring-journals', [
+            'name' => 'Sewa Server Bulanan Vercel',
+            'frequency' => 'monthly',
+            'next_run_date' => now()->toDateString(),
+            'memo' => 'Accrual sewa cloud bulanan',
+            'lines' => [
+                ['account_id' => $rentExpense->id, 'debit' => 750000, 'credit' => 0],
+                ['account_id' => $bankAccount->id, 'debit' => 0, 'credit' => 750000],
+            ],
+        ])
+        ->assertStatus(201);
+
+    $this->withHeaders($ctx['headers'])
+        ->postJson('/api/v1/streams/subscriptions', [
+            'label' => 'Vercel Cron Outbox Target',
+            'target_url' => 'http://127.0.0.1:5678/webhook/ledger',
+            'subscribed_events' => ['*'],
+            'signing_secret' => 'sub_secret_vercel_cron_123456',
+            'is_active' => true,
+        ])
+        ->assertStatus(201);
+
+    $res = $this->withHeader('Authorization', "Bearer {$cronSecret}")
+        ->getJson('/api/v1/cron/tick')
+        ->assertOk()
+        ->assertJsonPath('status', 'ok')
+        ->assertJsonPath('counts.recurring.posted', 1)
+        ->assertJsonPath('counts.recurring.failed', 0)
+        ->assertJsonPath('counts.outbox.delivered', 1);
+
+    expect($res->json('commands'))->toBe(['ledger:dispatch-outbox', 'ledger:run-recurring']);
+    expect(JournalEntry::withoutGlobalScopes()->where('tenant_id', $tenantId)->count())->toBe(1);
+});
+
+test('vercel serverless runtime normalizes Neon POSTGRES_URL ssl params and prepares writable tmp storage directories', function (): void {
+    // 1. POSTGRES_URL resolution priority and libpq SSL normalization
+    $resolved = ServerlessRuntime::resolvePostgresUrl([
+        'POSTGRES_URL' => 'postgres://neondb_owner:p%40ss@ep-cool-123-pooler.ap-southeast-1.aws.neon.tech/neondb?sslmode=require&channel_binding=require',
+    ]);
+    expect($resolved)->toBe('postgresql://neondb_owner:p%40ss@ep-cool-123-pooler.ap-southeast-1.aws.neon.tech/neondb?sslmode=require');
+
+    // Node/pg sslmode=no-verify and ssl=true translate safely to libpq sslmode=require
+    expect(ServerlessRuntime::normalizePostgresUrl(
+        'postgres://user:secret@ep-neon.aws.neon.tech:5432/appdb?sslmode=no-verify&pgbouncer=true'
+    ))->toBe('postgresql://user:secret@ep-neon.aws.neon.tech:5432/appdb?sslmode=require');
+
+    expect(ServerlessRuntime::normalizePostgresUrl(
+        'postgresql://user:secret@ep-neon.aws.neon.tech/appdb?ssl=true'
+    ))->toBe('postgresql://user:secret@ep-neon.aws.neon.tech/appdb?sslmode=require');
+
+    // Remote host without query string defaults to sslmode=require; localhost does not force require
+    expect(ServerlessRuntime::normalizePostgresUrl(
+        'postgresql://user:secret@ep-neon.aws.neon.tech/appdb'
+    ))->toBe('postgresql://user:secret@ep-neon.aws.neon.tech/appdb?sslmode=require');
+
+    expect(ServerlessRuntime::normalizePostgresUrl(
+        'postgresql://postgres:postgres@127.0.0.1:5432/legacya_ledger'
+    ))->toBe('postgresql://postgres:postgres@127.0.0.1:5432/legacya_ledger');
+
+    // 2. Writable /tmp storage & bootstrap cache preparation + non-overriding env defaults
+    $sandboxTmp = rtrim(sys_get_temp_dir(), '/\\').'/legacya-vercel-test-'.uniqid();
+
+    try {
+        $prepared = ServerlessRuntime::prepareVercelEnvironment($sandboxTmp, [
+            'VERCEL' => '1',
+            'SESSION_DRIVER' => 'database', // explicit user override must be preserved
+        ]);
+
+        expect(is_dir($sandboxTmp.'/storage/framework/views'))->toBeTrue()
+            ->and(is_dir($sandboxTmp.'/storage/framework/cache/data'))->toBeTrue()
+            ->and(is_dir($sandboxTmp.'/storage/framework/sessions'))->toBeTrue()
+            ->and(is_dir($sandboxTmp.'/storage/logs'))->toBeTrue()
+            ->and(is_dir($sandboxTmp.'/bootstrap/cache'))->toBeTrue()
+            ->and($prepared['applied_defaults']['LOG_CHANNEL'])->toBe('stderr')
+            ->and($prepared['applied_defaults']['QUEUE_CONNECTION'])->toBe('sync')
+            ->and($prepared['applied_defaults'])->not->toHaveKey('SESSION_DRIVER');
+    } finally {
+        // Clean up temporary directories created in OS temp dir during test
+        $cleanupDirs = [
+            $sandboxTmp.'/storage/app/public',
+            $sandboxTmp.'/storage/app',
+            $sandboxTmp.'/storage/framework/cache/data',
+            $sandboxTmp.'/storage/framework/cache',
+            $sandboxTmp.'/storage/framework/sessions',
+            $sandboxTmp.'/storage/framework/views',
+            $sandboxTmp.'/storage/framework',
+            $sandboxTmp.'/storage/logs',
+            $sandboxTmp.'/storage',
+            $sandboxTmp.'/bootstrap/cache',
+            $sandboxTmp.'/bootstrap',
+            $sandboxTmp,
+        ];
+        foreach ($cleanupDirs as $dir) {
+            if (is_dir($dir)) {
+                @rmdir($dir);
+            }
+        }
+    }
 });

@@ -7,6 +7,8 @@ return [
 
     'force_https' => filter_var(env('FORCE_HTTPS', false), FILTER_VALIDATE_BOOL),
 
+    'cron_secret' => env('CRON_SECRET'),
+
     'stream' => [
         'replay_tolerance_seconds' => (int) env('STREAM_REPLAY_TOLERANCE_SECONDS', 300),
         'outbox_max_attempts' => (int) env('STREAM_OUTBOX_MAX_ATTEMPTS', 5),

@@ -8,7 +8,7 @@ use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
 use Illuminate\Http\Request;
 
-return Application::configure(basePath: dirname(__DIR__))
+$app = Application::configure(basePath: dirname(__DIR__))
     ->withRouting(
         web: __DIR__.'/../routes/web.php',
         api: __DIR__.'/../routes/api.php',
@@ -50,3 +50,10 @@ return Application::configure(basePath: dirname(__DIR__))
             }
         });
     })->create();
+
+$customStoragePath = $_ENV['APP_STORAGE_PATH'] ?? $_SERVER['APP_STORAGE_PATH'] ?? getenv('APP_STORAGE_PATH');
+if (is_string($customStoragePath) && trim($customStoragePath) !== '') {
+    $app->useStoragePath(trim($customStoragePath));
+}
+
+return $app;

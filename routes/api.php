@@ -5,6 +5,7 @@ use App\Http\Controllers\Api\V1\AiController;
 use App\Http\Controllers\Api\V1\AuthTenantController;
 use App\Http\Controllers\Api\V1\BillingController;
 use App\Http\Controllers\Api\V1\ContactController;
+use App\Http\Controllers\Api\V1\CronController;
 use App\Http\Controllers\Api\V1\DashboardController;
 use App\Http\Controllers\Api\V1\DocumentController;
 use App\Http\Controllers\Api\V1\FiscalPeriodController;
@@ -47,6 +48,10 @@ Route::prefix('v1')->group(function (): void {
 
     // SaaS Billing Webhook Adapter (Lemon Squeezy / Stripe HMAC-SHA256 verified)
     Route::post('/billing/webhook', [BillingController::class, 'webhook'])
+        ->middleware('throttle:ledger-stream');
+
+    // Serverless Cron Tick for Vercel Cron / External Schedulers (Bearer CRON_SECRET verified)
+    Route::get('/cron/tick', [CronController::class, 'tick'])
         ->middleware('throttle:ledger-stream');
 
     // Authenticated routes (user-level)
