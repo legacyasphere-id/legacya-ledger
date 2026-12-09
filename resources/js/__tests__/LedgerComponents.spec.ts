@@ -4,6 +4,7 @@ import JournalBuilderDrawer from '@/components/JournalBuilderDrawer.vue'
 import FinancialStatementTable from '@/components/FinancialStatementTable.vue'
 import AiReviewCard from '@/components/AiReviewCard.vue'
 import StreamFeedPanel from '@/components/StreamFeedPanel.vue'
+import TenantStreamSettings from '@/components/TenantStreamSettings.vue'
 import type { AccountItem, AiExtractionJobItem } from '@/types/ledger'
 
 const sampleAccounts: AccountItem[] = [
@@ -186,5 +187,84 @@ describe('Legacya Ledger Enterprise Fintech UI Components', () => {
       },
     })
     expect(emptyWrapper.find('[data-testid="stream-empty"]').exists()).toBe(true)
+
+    const outboxWrapper = mount(StreamFeedPanel, {
+      props: {
+        inbox: [],
+        outbox: [
+          {
+            id: '01OUTBOXDEAD01',
+            event_type: 'ledger.posted',
+            aggregate_id: '01JRN001',
+            payload_json: { entry_no: 'JRN-202612-0001' },
+            status: 'dead_letter',
+            attempts: 5,
+            last_error: 'HTTP 502 dari https://hooks.partner.test',
+            created_at: '2026-12-08T12:00:00Z',
+          },
+        ],
+        loading: false,
+        error: '',
+      },
+    })
+
+    await outboxWrapper.get('[data-testid="dispatch-outbox-btn"]').trigger('click')
+    expect(outboxWrapper.emitted('dispatch-outbox')).toBeTruthy()
+
+    await outboxWrapper.get('[data-testid="retry-outbox-01OUTBOXDEAD01"]').trigger('click')
+    expect(outboxWrapper.emitted('retry-outbox')?.[0]).toEqual(['01OUTBOXDEAD01'])
+  })
+
+  it('TenantStreamSettings renders SaaS billing readiness summary, outbound webhook subscriptions, and starter rule sync', async () => {
+    const wrapper = mount(TenantStreamSettings, {
+      props: {
+        sources: [],
+        subscriptions: [
+          {
+            id: '01SUB001',
+            label: 'n8n Relay',
+            target_url: 'https://hooks.n8n.example/ledger',
+            subscribed_events: ['ledger.posted'],
+            secret_hint: 'lgw_abc...1234',
+            is_active: true,
+            last_delivered_at: null,
+            last_error: null,
+          },
+        ],
+        billing: {
+          tenant_id: '01TEN001',
+          plan: 'growth',
+          plan_label: 'Growth',
+          subscription_status: 'active',
+          external_subscription_id: 'sub_ls_123',
+          billing_renews_at: null,
+          enforced: false,
+          limits: {
+            max_monthly_journals: 5000,
+            max_webhook_subscriptions: 15,
+            max_recurring_templates: 50,
+          },
+          usage: {
+            monthly_journals: 12,
+            active_webhook_subscriptions: 1,
+            active_recurring_templates: 2,
+          },
+        },
+        rules: [],
+        periods: [],
+        accounts: sampleAccounts,
+        revealedSecret: null,
+        revealedWebhookSecret: null,
+        loading: false,
+        error: '',
+      },
+    })
+
+    expect(wrapper.text()).toContain('Growth')
+    expect(wrapper.text()).toContain('Sandbox Unmetered')
+    expect(wrapper.text()).toContain('https://hooks.n8n.example/ledger')
+
+    await wrapper.get('[data-testid="sync-starter-rules-btn"]').trigger('click')
+    expect(wrapper.emitted('sync-starter-rules')).toBeTruthy()
   })
 })

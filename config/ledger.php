@@ -5,6 +5,35 @@ return [
 
     'stream' => [
         'replay_tolerance_seconds' => (int) env('STREAM_REPLAY_TOLERANCE_SECONDS', 300),
+        'outbox_max_attempts' => (int) env('STREAM_OUTBOX_MAX_ATTEMPTS', 5),
+        'outbox_base_backoff_seconds' => (int) env('STREAM_OUTBOX_BASE_BACKOFF_SECONDS', 30),
+        'webhook_timeout_seconds' => (int) env('STREAM_WEBHOOK_TIMEOUT_SECONDS', 10),
+        'allow_private_webhooks' => filter_var(env('LEDGER_ALLOW_PRIVATE_WEBHOOKS', false), FILTER_VALIDATE_BOOL),
+    ],
+
+    'billing' => [
+        'enforced' => filter_var(env('LEDGER_BILLING_ENFORCED', false), FILTER_VALIDATE_BOOL),
+        'webhook_secret' => env('LEDGER_BILLING_WEBHOOK_SECRET'),
+        'plans' => [
+            'starter' => [
+                'label' => 'Starter',
+                'max_monthly_journals' => 250,
+                'max_webhook_subscriptions' => 2,
+                'max_recurring_templates' => 5,
+            ],
+            'growth' => [
+                'label' => 'Growth',
+                'max_monthly_journals' => 5000,
+                'max_webhook_subscriptions' => 15,
+                'max_recurring_templates' => 50,
+            ],
+            'enterprise' => [
+                'label' => 'Enterprise',
+                'max_monthly_journals' => null,
+                'max_webhook_subscriptions' => null,
+                'max_recurring_templates' => null,
+            ],
+        ],
     ],
 
     'ai' => [

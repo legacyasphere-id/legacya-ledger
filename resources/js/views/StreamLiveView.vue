@@ -4,11 +4,14 @@ import StreamFeedPanel from '@/components/StreamFeedPanel.vue'
 import { apiRequest } from '@/api/client'
 import { sessionState } from '@/stores/session'
 import type { StreamInboxItem, StreamOutboxItem } from '@/types/ledger'
+import { t } from '@/utils/i18n'
 
 const inbox = ref<StreamInboxItem[]>([])
 const outbox = ref<StreamOutboxItem[]>([])
 const loading = ref(true)
 const simulating = ref(false)
+const dispatching = ref(false)
+const retryingId = ref<string | null>(null)
 const error = ref('')
 
 async function loadFeed(): Promise<void> {
@@ -41,6 +44,32 @@ async function handleSimulate(): Promise<void> {
   }
 }
 
+async function handleDispatchOutbox(): Promise<void> {
+  dispatching.value = true
+  error.value = ''
+  try {
+    await apiRequest('/api/v1/streams/outbox/dispatch', { method: 'POST' })
+    await loadFeed()
+  } catch (e: any) {
+    error.value = e?.message || 'Dispatch outbound webhook gagal.'
+  } finally {
+    dispatching.value = false
+  }
+}
+
+async function handleRetryOutbox(outboxId: string): Promise<void> {
+  retryingId.value = outboxId
+  error.value = ''
+  try {
+    await apiRequest(`/api/v1/streams/outbox/${outboxId}/retry`, { method: 'POST' })
+    await loadFeed()
+  } catch (e: any) {
+    error.value = e?.message || 'Retry item outbox gagal.'
+  } finally {
+    retryingId.value = null
+  }
+}
+
 onMounted(loadFeed)
 watch(() => sessionState.versionCounter, loadFeed)
 </script>
@@ -48,9 +77,9 @@ watch(() => sessionState.versionCounter, loadFeed)
 <template>
   <div class="space-y-6">
     <header>
-      <h1 class="text-xl font-bold text-slate-900">Stream Live Bus (Cross-Project Ingestion)</h1>
+      <h1 class="text-xl font-bold text-slate-900">{{ t('streamLiveTitle') }}</h1>
       <p class="text-xs text-slate-500 mt-0.5">
-        Konsumsi event idempoten dari Legacya-Pos-Ui, mini-erp, dan n8n ke dalam jurnal double-entry secara otomatis.
+        {{ t('streamLiveSubtitle') }}
       </p>
     </header>
 
@@ -60,8 +89,12 @@ watch(() => sessionState.versionCounter, loadFeed)
       :loading="loading"
       :error="error"
       :simulating="simulating"
+      :dispatching="dispatching"
+      :retrying-id="retryingId"
       @refresh="loadFeed"
       @simulate="handleSimulate"
+      @dispatch-outbox="handleDispatchOutbox"
+      @retry-outbox="handleRetryOutbox"
     />
   </div>
 </template>

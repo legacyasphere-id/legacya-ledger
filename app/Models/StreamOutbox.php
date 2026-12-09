@@ -20,6 +20,9 @@ class StreamOutbox extends Model
         'status',
         'attempts',
         'next_attempt_at',
+        'delivered_at',
+        'last_http_status',
+        'last_error',
     ];
 
     protected function casts(): array
@@ -27,7 +30,9 @@ class StreamOutbox extends Model
         return [
             'payload_json' => 'array',
             'attempts' => 'integer',
+            'last_http_status' => 'integer',
             'next_attempt_at' => 'datetime',
+            'delivered_at' => 'datetime',
         ];
     }
 }

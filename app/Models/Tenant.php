@@ -16,12 +16,19 @@ class Tenant extends Model
         'npwp',
         'base_currency',
         'fiscal_year_start_month',
+        'accounting_standard',
+        'locale',
+        'plan',
+        'subscription_status',
+        'external_subscription_id',
+        'billing_renews_at',
     ];
 
     protected function casts(): array
     {
         return [
             'fiscal_year_start_month' => 'integer',
+            'billing_renews_at' => 'datetime',
         ];
     }
 

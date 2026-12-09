@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import { ref } from 'vue'
-import { KeyRound, Lock, Plus, ShieldCheck, Unlock } from 'lucide-vue-next'
-import type { AccountItem } from '@/types/ledger'
+import { CreditCard, KeyRound, Lock, Plus, RefreshCw, ShieldCheck, Trash2, Unlock, Webhook } from 'lucide-vue-next'
+import type { AccountItem, BillingStatusSummary, StreamSubscriptionItem } from '@/types/ledger'
 
 defineProps<{
   sources: Array<{ id: string; source_app: string; label: string; secret_hint: string; is_active: boolean; last_received_at: string | null }>
+  subscriptions?: StreamSubscriptionItem[]
+  billing?: BillingStatusSummary | null
   rules: Array<{
     id: string
     event_type: string
@@ -19,12 +21,17 @@ defineProps<{
   periods: Array<{ id: string; period_ym: string; status: string; closed_at: string | null }>
   accounts: AccountItem[]
   revealedSecret: { source_app: string; secret: string } | null
+  revealedWebhookSecret?: { label: string; secret: string } | null
   loading: boolean
   error: string
 }>()
 
 const emit = defineEmits<{
   (e: 'create-source', payload: { source_app: string; label: string }): void
+  (e: 'create-subscription', payload: { label: string; target_url: string; subscribed_events: string[] }): void
+  (e: 'toggle-subscription', payload: { id: string; is_active: boolean }): void
+  (e: 'delete-subscription', id: string): void
+  (e: 'sync-starter-rules'): void
   (e: 'save-rule', payload: {
     event_type: string
     description: string
@@ -39,6 +46,10 @@ const emit = defineEmits<{
 const sourceApp = ref('legacya-pos')
 const sourceLabel = ref('Legacya POS Outlet')
 
+const subLabel = ref('n8n Ledger Relay')
+const subTargetUrl = ref('https://hooks.n8n.example/webhook/ledger-posted')
+const subEventsText = ref('ledger.posted')
+
 const ruleEventType = ref('custom.sale.settled')
 const ruleDesc = ref('Penjualan channel eksternal')
 const ruleDebit = ref('1102')
@@ -46,20 +57,83 @@ const ruleCredit = ref('4101')
 const ruleTax = ref('2102')
 const ruleTaxSide = ref('credit')
 const newPeriodYm = ref(new Date().toISOString().slice(0, 7))
+
+function submitSubscription(): void {
+  const events = subEventsText.value
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)
+  emit('create-subscription', {
+    label: subLabel.value.trim(),
+    target_url: subTargetUrl.value.trim(),
+    subscribed_events: events.length > 0 ? events : ['ledger.posted'],
+  })
+}
 </script>
 
 <template>
   <div class="space-y-6">
-    <!-- HMAC Stream Signing Keys -->
+    <!-- SaaS Plan & Billing Readiness -->
+    <section v-if="billing" class="bg-white border border-slate-200 rounded-2xl p-5">
+      <div class="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-100">
+        <div>
+          <h2 class="text-sm font-bold text-slate-900 flex items-center gap-2">
+            <CreditCard class="w-4 h-4 text-brand" />
+            Paket SaaS & Billing Readiness ({{ billing.plan_label }})
+          </h2>
+          <p class="text-xs text-slate-500 mt-0.5">
+            Sinkronisasi webhook Lemon Squeezy / Stripe terverifikasi HMAC-SHA256.
+          </p>
+        </div>
+        <div class="flex items-center gap-2">
+          <span
+            class="px-2.5 py-0.5 rounded-full text-[11px] font-semibold border uppercase"
+            :class="
+              billing.subscription_status === 'active' || billing.subscription_status === 'trialing'
+                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                : 'bg-amber-50 text-amber-700 border-amber-200'
+            "
+          >
+            {{ billing.subscription_status }}
+          </span>
+          <span class="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-slate-100 text-slate-700">
+            {{ billing.enforced ? 'Quota Enforced' : 'Sandbox Unmetered' }}
+          </span>
+        </div>
+      </div>
+
+      <div class="mt-4 grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+        <div class="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
+          <p class="text-slate-500">Jurnal Bulan Ini</p>
+          <p class="mt-1 text-sm font-bold font-mono tabular-nums text-slate-900">
+            {{ billing.usage.monthly_journals }} / {{ billing.limits.max_monthly_journals ?? 'Unlimited' }}
+          </p>
+        </div>
+        <div class="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
+          <p class="text-slate-500">Outbound Webhook Aktif</p>
+          <p class="mt-1 text-sm font-bold font-mono tabular-nums text-slate-900">
+            {{ billing.usage.active_webhook_subscriptions }} / {{ billing.limits.max_webhook_subscriptions ?? 'Unlimited' }}
+          </p>
+        </div>
+        <div class="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
+          <p class="text-slate-500">Template Jurnal Berulang</p>
+          <p class="mt-1 text-sm font-bold font-mono tabular-nums text-slate-900">
+            {{ billing.usage.active_recurring_templates }} / {{ billing.limits.max_recurring_templates ?? 'Unlimited' }}
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Inbound HMAC Stream Signing Keys -->
     <section class="bg-white border border-slate-200 rounded-2xl p-5">
       <div class="flex items-center justify-between pb-4 border-b border-slate-100">
         <div>
           <h2 class="text-sm font-bold text-slate-900 flex items-center gap-2">
             <KeyRound class="w-4 h-4 text-brand" />
-            Stream Source HMAC Signing Secrets
+            Inbound Stream Source HMAC Signing Secrets
           </h2>
           <p class="text-xs text-slate-500 mt-0.5">
-            Gunakan secret per aplikasi untuk menandatangani header X-Legacya-Signature (HMAC-SHA256).
+            Gunakan secret per aplikasi untuk menandatangani header X-Legacya-Signature masuk (HMAC-SHA256).
           </p>
         </div>
       </div>
@@ -121,12 +195,129 @@ const newPeriodYm = ref(new Date().toISOString().slice(0, 7))
       </div>
     </section>
 
+    <!-- Outbound StreamOutbox Webhook Subscriptions -->
+    <section class="bg-white border border-slate-200 rounded-2xl p-5">
+      <div class="pb-4 border-b border-slate-100">
+        <h2 class="text-sm font-bold text-slate-900 flex items-center gap-2">
+          <Webhook class="w-4 h-4 text-brand" />
+          Outbound Webhook Subscriptions (StreamOutbox Dispatcher)
+        </h2>
+        <p class="text-xs text-slate-500 mt-0.5">
+          Kirim event keluar seperti ledger.posted ke n8n atau sistem eksternal dengan tanda tangan HMAC-SHA256 dan proteksi SSRF.
+        </p>
+      </div>
+
+      <div
+        v-if="revealedWebhookSecret"
+        class="mt-4 p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900"
+      >
+        <p class="font-bold">Outbound Signing Secret untuk {{ revealedWebhookSecret.label }} (Simpan sekarang):</p>
+        <code class="block mt-1.5 p-2.5 rounded-lg bg-white border border-emerald-200 font-mono text-xs break-all select-all">
+          {{ revealedWebhookSecret.secret }}
+        </code>
+      </div>
+
+      <form
+        class="mt-4 grid grid-cols-1 sm:grid-cols-4 gap-2.5"
+        @submit.prevent="submitSubscription"
+      >
+        <input
+          v-model="subLabel"
+          type="text"
+          required
+          placeholder="Label target (mis. n8n Relay)"
+          class="text-xs border border-slate-200 rounded-xl px-3 py-2"
+        />
+        <input
+          v-model="subTargetUrl"
+          type="url"
+          required
+          placeholder="https://hooks.example.com/ledger"
+          class="sm:col-span-2 text-xs font-mono border border-slate-200 rounded-xl px-3 py-2"
+        />
+        <div class="flex gap-2">
+          <input
+            v-model="subEventsText"
+            type="text"
+            required
+            placeholder="ledger.posted"
+            class="w-full text-xs font-mono border border-slate-200 rounded-xl px-3 py-2"
+          />
+          <button
+            type="submit"
+            data-testid="add-webhook-sub-btn"
+            class="shrink-0 px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-900 text-white hover:bg-slate-800"
+          >
+            Tambah
+          </button>
+        </div>
+      </form>
+
+      <div v-if="(subscriptions || []).length === 0" class="mt-4 py-4 text-center text-xs text-slate-500">
+        Belum ada endpoint outbound webhook terdaftar.
+      </div>
+
+      <div v-else class="mt-4 divide-y divide-slate-100">
+        <div
+          v-for="sub in subscriptions"
+          :key="sub.id"
+          class="py-3 flex flex-wrap items-center justify-between gap-2 text-xs"
+        >
+          <div class="min-w-0">
+            <div class="flex items-center gap-2">
+              <span class="font-bold text-slate-900">{{ sub.label }}</span>
+              <span class="font-mono text-[11px] text-slate-500 bg-slate-100 px-2 py-0.5 rounded">{{ sub.secret_hint }}</span>
+              <span class="font-mono text-[11px] text-brand-dark bg-brand-light px-2 py-0.5 rounded">
+                {{ (sub.subscribed_events || []).join(', ') }}
+              </span>
+            </div>
+            <p class="font-mono text-[11px] text-slate-500 mt-0.5 truncate">{{ sub.target_url }}</p>
+            <p v-if="sub.last_error" class="font-mono text-[10px] text-red-600 mt-0.5 truncate">
+              Last error: {{ sub.last_error }}
+            </p>
+          </div>
+          <div class="flex items-center gap-2">
+            <button
+              type="button"
+              class="px-2.5 py-1 rounded-lg text-[11px] font-semibold border"
+              :class="
+                sub.is_active
+                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                  : 'bg-slate-100 text-slate-600 border-slate-200'
+              "
+              @click="emit('toggle-subscription', { id: sub.id, is_active: !sub.is_active })"
+            >
+              {{ sub.is_active ? 'Active' : 'Paused' }}
+            </button>
+            <button
+              type="button"
+              class="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50"
+              @click="emit('delete-subscription', sub.id)"
+            >
+              <Trash2 class="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <!-- Event Type -> COA Mapping Rules -->
     <section class="bg-white border border-slate-200 rounded-2xl p-5">
-      <h2 class="text-sm font-bold text-slate-900 flex items-center gap-2 pb-3 border-b border-slate-100">
-        <ShieldCheck class="w-4 h-4 text-brand" />
-        Aturan Pemetaan Event Stream ke COA (event_type -> Jurnal)
-      </h2>
+      <div class="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
+        <h2 class="text-sm font-bold text-slate-900 flex items-center gap-2">
+          <ShieldCheck class="w-4 h-4 text-brand" />
+          Aturan Pemetaan Event Stream ke COA (event_type -> Jurnal)
+        </h2>
+        <button
+          type="button"
+          data-testid="sync-starter-rules-btn"
+          class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border border-slate-200 text-slate-700 hover:bg-slate-50"
+          @click="emit('sync-starter-rules')"
+        >
+          <RefreshCw class="w-3.5 h-3.5 text-brand" />
+          Sync Starter Rules
+        </button>
+      </div>
 
       <form
         class="mt-4 grid grid-cols-1 sm:grid-cols-6 gap-2.5"
@@ -175,8 +366,8 @@ const newPeriodYm = ref(new Date().toISOString().slice(0, 7))
               <th class="py-2">Event Type</th>
               <th class="py-2">Debit</th>
               <th class="py-2">Kredit</th>
-              <th class="py-2">PPN</th>
-              <th class="py-2">HPP Otomatis</th>
+              <th class="py-2">Tax / VAT</th>
+              <th class="py-2">COGS / HPP Otomatis</th>
             </tr>
           </thead>
           <tbody class="divide-y divide-slate-100">

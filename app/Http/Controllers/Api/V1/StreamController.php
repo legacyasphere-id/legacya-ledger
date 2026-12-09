@@ -8,8 +8,11 @@ use App\Models\StreamInbox;
 use App\Models\StreamMappingRule;
 use App\Models\StreamOutbox;
 use App\Models\StreamSource;
+use App\Models\StreamSubscription;
 use App\Services\Ledger\StreamIngestionService;
+use App\Services\Ledger\StreamOutboxDispatcherService;
 use App\Services\Ledger\TenantContext;
+use App\Services\Ledger\TenantOnboardingService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
@@ -145,6 +148,91 @@ class StreamController
         );
 
         return response()->json(['data' => $rule], 201);
+    }
+
+    public function syncStarterRules(TenantContext $ctx, TenantOnboardingService $onboarding): JsonResponse
+    {
+        $synced = $onboarding->syncStarterStreamRules($ctx->tenant());
+
+        return response()->json([
+            'data' => [
+                'synced_count' => $synced,
+                'rules' => StreamMappingRule::query()->orderBy('event_type')->get(),
+            ],
+        ]);
+    }
+
+    public function listSubscriptions(): JsonResponse
+    {
+        return response()->json([
+            'data' => StreamSubscription::query()->orderByDesc('created_at')->get(),
+        ]);
+    }
+
+    public function storeSubscription(Request $request, TenantContext $ctx, StreamOutboxDispatcherService $dispatcher): JsonResponse
+    {
+        $validated = $request->validate([
+            'label' => ['required', 'string', 'max:120'],
+            'target_url' => ['required', 'string', 'max:500'],
+            'subscribed_events' => ['nullable', 'array'],
+            'subscribed_events.*' => ['string', 'max:80'],
+            'is_active' => ['nullable', 'boolean'],
+        ]);
+
+        $created = $dispatcher->createSubscription($ctx->tenantId(), $validated);
+
+        return response()->json([
+            'data' => [
+                'subscription' => $created['subscription'],
+                'signing_secret' => $created['signing_secret'],
+            ],
+        ], 201);
+    }
+
+    public function updateSubscription(string $id, Request $request, StreamOutboxDispatcherService $dispatcher): JsonResponse
+    {
+        $subscription = StreamSubscription::query()->findOrFail($id);
+
+        $validated = $request->validate([
+            'label' => ['sometimes', 'string', 'max:120'],
+            'target_url' => ['sometimes', 'string', 'max:500'],
+            'subscribed_events' => ['sometimes', 'array'],
+            'subscribed_events.*' => ['string', 'max:80'],
+            'is_active' => ['sometimes', 'boolean'],
+            'rotate_secret' => ['sometimes', 'boolean'],
+        ]);
+
+        $updated = $dispatcher->updateSubscription($subscription, $validated);
+
+        return response()->json([
+            'data' => [
+                'subscription' => $updated['subscription'],
+                'signing_secret' => $updated['signing_secret'],
+            ],
+        ]);
+    }
+
+    public function destroySubscription(string $id): JsonResponse
+    {
+        $subscription = StreamSubscription::query()->findOrFail($id);
+        $subscription->delete();
+
+        return response()->json(['data' => ['deleted' => true]]);
+    }
+
+    public function dispatchOutbox(Request $request, TenantContext $ctx, StreamOutboxDispatcherService $dispatcher): JsonResponse
+    {
+        $limit = max(1, min(100, (int) $request->input('limit', 25)));
+        $stats = $dispatcher->dispatchDue($ctx->tenantId(), $limit);
+
+        return response()->json(['data' => $stats]);
+    }
+
+    public function retryOutbox(string $id, TenantContext $ctx, StreamOutboxDispatcherService $dispatcher): JsonResponse
+    {
+        $outbox = $dispatcher->retryItem($ctx->tenantId(), $id);
+
+        return response()->json(['data' => $outbox]);
     }
 
     public function simulateEvent(Request $request, TenantContext $ctx, StreamIngestionService $service): JsonResponse

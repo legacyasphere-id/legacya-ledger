@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Activity, AlertCircle, CheckCircle2, Clock, Play, RefreshCw } from 'lucide-vue-next'
+import { Activity, AlertCircle, CheckCircle2, Clock, Play, RefreshCw, RotateCcw, Send } from 'lucide-vue-next'
 import type { StreamInboxItem, StreamOutboxItem } from '@/types/ledger'
 import { formatIdr } from '@/utils/format'
 
@@ -9,11 +9,15 @@ defineProps<{
   loading: boolean
   error: string
   simulating?: boolean
+  dispatching?: boolean
+  retryingId?: string | null
 }>()
 
 const emit = defineEmits<{
   (e: 'refresh'): void
   (e: 'simulate'): void
+  (e: 'dispatch-outbox'): void
+  (e: 'retry-outbox', outboxId: string): void
 }>()
 
 function statusBadgeClass(status: string): string {
@@ -47,11 +51,21 @@ function extractTotal(item: StreamInboxItem): number | null {
           Live Cross-Project Event Stream
         </h2>
         <p class="text-xs text-slate-500 mt-0.5">
-          Event masuk terverifikasi HMAC-SHA256 dari Legacya-Pos-Ui, mini-erp, dan n8n.
+          Event masuk terverifikasi HMAC-SHA256 dan antrean pengiriman webhook keluar (StreamOutbox).
         </p>
       </div>
 
-      <div class="flex items-center gap-2">
+      <div class="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          data-testid="dispatch-outbox-btn"
+          :disabled="loading || dispatching"
+          class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-50"
+          @click="emit('dispatch-outbox')"
+        >
+          <Send class="w-3.5 h-3.5" />
+          {{ dispatching ? 'Dispatching...' : 'Dispatch Outbox' }}
+        </button>
         <button
           type="button"
           data-testid="simulate-stream-btn"
@@ -102,7 +116,7 @@ function extractTotal(item: StreamInboxItem): number | null {
 
     <!-- Empty State -->
     <div
-      v-else-if="inbox.length === 0"
+      v-else-if="inbox.length === 0 && outbox.length === 0"
       data-testid="stream-empty"
       class="py-10 text-center"
     >
@@ -126,6 +140,9 @@ function extractTotal(item: StreamInboxItem): number | null {
         <p class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
           Stream Inbox ({{ inbox.length }})
         </p>
+        <div v-if="inbox.length === 0" class="p-4 rounded-xl border border-slate-200 bg-slate-50/40 text-xs text-slate-500">
+          Belum ada event masuk pada workspace ini.
+        </div>
         <div
           v-for="item in inbox"
           :key="item.id"
@@ -164,22 +181,46 @@ function extractTotal(item: StreamInboxItem): number | null {
           Stream Outbox ({{ outbox.length }})
         </p>
         <div
-          v-for="out in outbox.slice(0, 6)"
+          v-for="out in outbox.slice(0, 8)"
           :key="out.id"
-          class="p-3 rounded-xl border border-slate-200 bg-white flex items-center justify-between gap-2"
+          class="p-3 rounded-xl border border-slate-200 bg-white space-y-1.5"
         >
-          <div class="min-w-0">
-            <p class="text-xs font-semibold text-slate-800 font-mono flex items-center gap-1.5">
-              <CheckCircle2 class="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-              <span class="truncate">{{ out.event_type }}</span>
-            </p>
-            <p class="text-[11px] text-slate-500 font-mono truncate mt-0.5">
-              Ref: {{ (out.payload_json as any)?.entry_no || out.aggregate_id }}
-            </p>
+          <div class="flex items-center justify-between gap-2">
+            <div class="min-w-0">
+              <p class="text-xs font-semibold text-slate-800 font-mono flex items-center gap-1.5">
+                <CheckCircle2
+                  class="w-3.5 h-3.5 shrink-0"
+                  :class="out.status === 'delivered' ? 'text-emerald-600' : out.status === 'dead_letter' ? 'text-red-600' : 'text-amber-500'"
+                />
+                <span class="truncate">{{ out.event_type }}</span>
+              </p>
+              <p class="text-[11px] text-slate-500 font-mono truncate mt-0.5">
+                Ref: {{ (out.payload_json as any)?.entry_no || out.aggregate_id }} | Attempts: {{ out.attempts }}
+              </p>
+            </div>
+            <div class="flex items-center gap-1.5 shrink-0">
+              <span
+                class="text-[10px] font-semibold px-2 py-0.5 rounded-full border"
+                :class="statusBadgeClass(out.status)"
+              >
+                {{ out.status }}
+              </span>
+              <button
+                v-if="out.status !== 'delivered'"
+                type="button"
+                :data-testid="`retry-outbox-${out.id}`"
+                :disabled="retryingId === out.id"
+                class="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-lg text-[10px] font-semibold border border-slate-200 text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                @click="emit('retry-outbox', out.id)"
+              >
+                <RotateCcw class="w-2.5 h-2.5" />
+                Retry
+              </button>
+            </div>
           </div>
-          <span class="text-[10px] font-semibold px-2 py-0.5 rounded-full border bg-slate-50 text-slate-600 border-slate-200">
-            {{ out.status }}
-          </span>
+          <p v-if="out.last_error" class="text-[10px] text-red-600 font-mono truncate">
+            {{ out.last_error }}
+          </p>
         </div>
       </div>
     </div>
