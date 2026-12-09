@@ -40,3 +40,46 @@ php artisan test
 npm test
 npm run build
 ```
+
+## Production Deployment & Stripe Sandbox Webhooks
+
+Legacya Ledger ships production container artifacts (`Dockerfile`, `.dockerignore`, `docker/entrypoint.sh`) plus ready-to-import manifests for **Railway** (`railway.json`), **Render** (`render.yaml`), and **Fly.io** (`fly.toml`), supporting **Neon PostgreSQL** (`pgsql`), **MySQL 8** (`mysql`), or persistent-volume **SQLite** (`sqlite`).
+
+### Required Environment Variables
+
+| Variable | Example / Default | Notes |
+|---|---|---|
+| `APP_ENV` | `production` | Enforces HTTPS URL generation and requires `APP_KEY` at container startup |
+| `APP_DEBUG` | `false` | Must stay `false` on public HTTPS deployments |
+| `APP_KEY` | `base64:...` | Generate locally with `php artisan key:generate --show` |
+| `APP_URL` | `https://ledger.yourdomain.com` | Public HTTPS origin |
+| `TRUSTED_PROXIES` | `*` | Enables `X-Forwarded-For` and `X-Forwarded-Proto` behind cloud TLS load balancers |
+| `FORCE_HTTPS` | `true` | Forces `https://` scheme on generated URLs |
+| `CORS_ALLOWED_ORIGINS` | `https://ledger.yourdomain.com` | Comma-separated allowed browser origins |
+| `DB_CONNECTION` | `pgsql` / `mysql` / `sqlite` | Production database driver |
+| `DB_URL` (or `DATABASE_URL`) | `postgresql://...` | Full database URI (Neon Postgres, Railway, Render, or Fly DB) |
+| `LEDGER_BILLING_WEBHOOK_SECRET` | `whsec_...` | Stripe (`Stripe-Signature`) or Lemon Squeezy (`X-Signature`) signing secret |
+| `LEDGER_BILLING_ENFORCED` | `false` (`true` to enforce quotas) | Enforces plan journal/webhook/recurring limits and active subscription status |
+| `GEMINI_API_KEY` | `AIza...` | Optional server-only key for receipt extraction and Ledger Copilot |
+
+### Container Roles & Healthchecks
+
+- **Web (`CONTAINER_ROLE=web`, default)**: Caches config/routes/views, runs `php artisan migrate --force` and `php artisan ledger:sync-starter-rules` (when `RUN_MIGRATIONS=true`), and serves HTTP on `0.0.0.0:${PORT:-8080}`.
+- **Worker (`CONTAINER_ROLE=worker`)**: Runs `php artisan queue:work --tries=3 --timeout=60 --sleep=3`.
+- **Scheduler (`CONTAINER_ROLE=scheduler`)**: Runs `php artisan schedule:work` (`ledger:dispatch-outbox` every minute and `ledger:run-recurring` daily at `00:15`).
+- **Health Endpoints**: `GET /up` (Laravel liveness) and `GET /api/v1/health` (JSON DB readiness + `billing_webhook_configured` boolean).
+
+### Stripe Sandbox Webhook Testing (Stripe CLI v1.56+)
+
+```bash
+# 1. Authenticate Stripe CLI and forward signed events to local or deployed HTTPS endpoint
+stripe login
+stripe listen --forward-to https://<your-ledger-host>/api/v1/billing/webhook
+
+# 2. Copy the printed whsec_... secret into LEDGER_BILLING_WEBHOOK_SECRET on your host
+
+# 3. Trigger a sandbox subscription upgrade for a specific tenant ULID
+stripe trigger customer.subscription.updated \
+  --add customer.subscription:metadata[tenant_id]=<TENANT_ULID> \
+  --add customer.subscription:metadata[plan]=growth
+```

@@ -1,0 +1,39 @@
+app = "legacya-ledger"
+primary_region = "sin"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  APP_NAME = "Legacya Ledger"
+  APP_ENV = "production"
+  APP_DEBUG = "false"
+  APP_TIMEZONE = "Asia/Jakarta"
+  LOG_CHANNEL = "stderr"
+  PORT = "8080"
+  CONTAINER_ROLE = "web"
+  TRUSTED_PROXIES = "*"
+  FORCE_HTTPS = "true"
+  QUEUE_CONNECTION = "database"
+  LEDGER_DEMO_ENABLED = "false"
+  LEDGER_BILLING_ENFORCED = "false"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "suspend"
+  auto_start_machines = true
+  min_machines_running = 0
+  processes = ["app"]
+
+  [[http_service.checks]]
+    grace_period = "20s"
+    interval = "30s"
+    method = "GET"
+    timeout = "5s"
+    path = "/api/v1/health"
+
+[[vm]]
+  memory = "512mb"
+  cpu_kind = "shared"
+  cpus = 1
