@@ -12,3 +12,5 @@ CHANGELOG.md export-ignore
 
 package-lock.json linguist-generated=true
 composer.lock linguist-generated=true
+docker/*.sh text eol=lf
+Dockerfile text eol=lf

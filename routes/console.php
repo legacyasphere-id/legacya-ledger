@@ -4,6 +4,7 @@ use App\Services\Ledger\RecurringJournalService;
 use App\Services\Ledger\StreamOutboxDispatcherService;
 use App\Services\Ledger\TenantOnboardingService;
 use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\Schedule;
 
 Artisan::command('ledger:health', function (): void {
     $this->info('Legacya Ledger OK');
@@ -59,3 +60,6 @@ Artisan::command('ledger:sync-starter-rules {--tenant=}', function (TenantOnboar
 
     return 0;
 })->purpose('Idempotently backfill missing starter stream mapping rules across existing workspaces');
+
+Schedule::command('ledger:dispatch-outbox')->everyMinute()->withoutOverlapping();
+Schedule::command('ledger:run-recurring')->dailyAt('00:15')->withoutOverlapping();

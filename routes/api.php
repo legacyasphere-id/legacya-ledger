@@ -5,6 +5,7 @@ use App\Http\Controllers\Api\V1\AiController;
 use App\Http\Controllers\Api\V1\AuthTenantController;
 use App\Http\Controllers\Api\V1\BillingController;
 use App\Http\Controllers\Api\V1\ContactController;
+use App\Http\Controllers\Api\V1\CronController;
 use App\Http\Controllers\Api\V1\DashboardController;
 use App\Http\Controllers\Api\V1\DocumentController;
 use App\Http\Controllers\Api\V1\FiscalPeriodController;
@@ -15,10 +16,25 @@ use App\Http\Controllers\Api\V1\StreamController;
 use Illuminate\Support\Facades\Route;
 
 Route::prefix('v1')->group(function (): void {
-    Route::get('/health', static fn () => response()->json([
-        'status' => 'ok',
-        'service' => 'legacya-ledger',
-    ]));
+    Route::get('/health', static function () {
+        $dbConnected = false;
+        try {
+            \Illuminate\Support\Facades\DB::connection()->getPdo();
+            $dbConnected = true;
+        } catch (\Throwable) {
+            $dbConnected = false;
+        }
+
+        $webhookSecret = trim((string) (config('ledger.billing.webhook_secret') ?: config('services.stripe.webhook_secret', '')));
+
+        return response()->json([
+            'status' => $dbConnected ? 'ok' : 'degraded',
+            'service' => 'legacya-ledger',
+            'database' => $dbConnected ? 'connected' : 'unreachable',
+            'billing_webhook_configured' => $webhookSecret !== '',
+            'billing_enforced' => (bool) config('ledger.billing.enforced', config('services.stripe.billing_enforced', false)),
+        ], $dbConnected ? 200 : 503);
+    });
 
     // Auth & Demo Bootstrap (rate-limited against brute-force)
     Route::middleware('throttle:ledger-auth')->group(function (): void {
@@ -32,6 +48,10 @@ Route::prefix('v1')->group(function (): void {
 
     // SaaS Billing Webhook Adapter (Lemon Squeezy / Stripe HMAC-SHA256 verified)
     Route::post('/billing/webhook', [BillingController::class, 'webhook'])
+        ->middleware('throttle:ledger-stream');
+
+    // Serverless Cron Tick for Vercel Cron / External Schedulers (Bearer CRON_SECRET verified)
+    Route::get('/cron/tick', [CronController::class, 'tick'])
         ->middleware('throttle:ledger-stream');
 
     // Authenticated routes (user-level)

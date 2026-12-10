@@ -21,7 +21,7 @@ class BillingWebhookService
      */
     public function handleRequest(Request $request): array
     {
-        $secret = trim((string) config('ledger.billing.webhook_secret', ''));
+        $secret = trim((string) (config('ledger.billing.webhook_secret') ?: config('services.stripe.webhook_secret', '')));
         if ($secret === '') {
             return [
                 'http_status' => 401,
@@ -54,6 +54,23 @@ class BillingWebhookService
         }
 
         $normalized = $this->normalizeAdapterPayload($verifiedProvider, $payload);
+
+        if (
+            $normalized['provider'] === 'stripe'
+            && ! $this->isActionableStripeEvent($normalized['event_type'])
+            && $normalized['tenant_id'] === null
+            && $normalized['external_subscription_id'] === null
+        ) {
+            return [
+                'http_status' => 200,
+                'body' => [
+                    'status' => 'ignored',
+                    'provider' => 'stripe',
+                    'event_type' => $normalized['event_type'],
+                    'reason' => 'unhandled_event_type',
+                ],
+            ];
+        }
 
         return DB::transaction(function () use ($normalized, $payload): array {
             $existing = BillingWebhookEvent::query()
@@ -137,7 +154,10 @@ class BillingWebhookService
                 return null;
             }
 
-            $tolerance = max(30, (int) config('ledger.stream.replay_tolerance_seconds', 300));
+            $tolerance = max(30, (int) config(
+                'ledger.billing.webhook_tolerance_seconds',
+                config('ledger.stream.replay_tolerance_seconds', 300)
+            ));
             if (abs(now()->timestamp - (int) $timestamp) > $tolerance) {
                 return null;
             }
@@ -169,6 +189,13 @@ class BillingWebhookService
         }
 
         return null;
+    }
+
+    private function isActionableStripeEvent(string $eventType): bool
+    {
+        return str_starts_with($eventType, 'customer.subscription.')
+            || str_starts_with($eventType, 'checkout.session.')
+            || str_starts_with($eventType, 'invoice.');
     }
 
     /**
@@ -210,24 +237,74 @@ class BillingWebhookService
             ];
         }
 
-        // 2. Stripe envelope: { id, type, data: { object: { id, status, metadata: { tenant_id, plan }, current_period_end } } }
+        // 2. Stripe envelope: supports customer.subscription.*, checkout.session.*, invoice.*, and Stripe CLI triggers
         if (isset($payload['data']['object']) && is_array($payload['data']['object'])) {
             $obj = $payload['data']['object'];
+            $eventType = (string) ($payload['type'] ?? 'customer.subscription.updated');
+            $objectType = (string) ($obj['object'] ?? '');
+            $objId = isset($obj['id']) ? trim((string) $obj['id']) : '';
+
             $metadata = is_array($obj['metadata'] ?? null) ? $obj['metadata'] : [];
+            $subDetailsMeta = is_array($obj['subscription_details']['metadata'] ?? null)
+                ? $obj['subscription_details']['metadata']
+                : (is_array($obj['parent']['subscription_details']['metadata'] ?? null)
+                    ? $obj['parent']['subscription_details']['metadata']
+                    : []);
+            $firstLine = is_array($obj['lines']['data'][0] ?? null) ? $obj['lines']['data'][0] : [];
+            $lineMeta = is_array($firstLine['metadata'] ?? null) ? $firstLine['metadata'] : [];
+
+            $rawTenantId = $metadata['tenant_id']
+                ?? $subDetailsMeta['tenant_id']
+                ?? $lineMeta['tenant_id']
+                ?? ($obj['client_reference_id'] ?? null);
+            $tenantId = is_string($rawTenantId) && trim($rawTenantId) !== '' ? trim($rawTenantId) : null;
+
+            $externalSubId = null;
+            if ($objectType === 'subscription' || str_starts_with($objId, 'sub_')) {
+                $externalSubId = $objId !== '' ? $objId : null;
+            } elseif (isset($obj['subscription']) && is_string($obj['subscription']) && trim($obj['subscription']) !== '') {
+                $externalSubId = trim($obj['subscription']);
+            } elseif (
+                isset($obj['parent']['subscription_details']['subscription'])
+                && is_string($obj['parent']['subscription_details']['subscription'])
+                && trim($obj['parent']['subscription_details']['subscription']) !== ''
+            ) {
+                $externalSubId = trim($obj['parent']['subscription_details']['subscription']);
+            } elseif ($objectType === '' && $objId !== '' && $this->isActionableStripeEvent($eventType)) {
+                $externalSubId = $objId;
+            }
+
+            $firstItem = is_array($obj['items']['data'][0] ?? null) ? $obj['items']['data'][0] : [];
+            $rawPlan = (string) (
+                $metadata['plan']
+                ?? $subDetailsMeta['plan']
+                ?? $lineMeta['plan']
+                ?? ($firstItem['price']['lookup_key'] ?? null)
+                ?? ($firstItem['price']['nickname'] ?? null)
+                ?? ($firstItem['plan']['nickname'] ?? null)
+                ?? ($firstLine['price']['lookup_key'] ?? null)
+                ?? ($firstLine['price']['nickname'] ?? null)
+                ?? ''
+            );
 
             $renewsAt = null;
-            if (isset($obj['current_period_end']) && is_numeric($obj['current_period_end'])) {
-                $renewsAt = Carbon::createFromTimestamp((int) $obj['current_period_end']);
+            $periodEnd = $obj['current_period_end']
+                ?? ($firstItem['current_period_end'] ?? null)
+                ?? ($firstLine['period']['end'] ?? null);
+            if (is_numeric($periodEnd)) {
+                $renewsAt = Carbon::createFromTimestamp((int) $periodEnd);
             }
+
+            $status = $this->resolveStripeSubscriptionStatus($eventType, $obj);
 
             return [
                 'provider' => $provider === 'generic' ? 'stripe' : $provider,
                 'external_event_id' => Str::limit((string) ($payload['id'] ?? sha1((string) json_encode($payload))), 120, ''),
-                'event_type' => (string) ($payload['type'] ?? 'customer.subscription.updated'),
-                'tenant_id' => isset($metadata['tenant_id']) ? trim((string) $metadata['tenant_id']) : null,
-                'external_subscription_id' => isset($obj['id']) ? (string) $obj['id'] : null,
-                'plan' => $this->mapPlan((string) ($metadata['plan'] ?? '')),
-                'subscription_status' => $this->mapStatus((string) ($obj['status'] ?? '')),
+                'event_type' => $eventType,
+                'tenant_id' => $tenantId,
+                'external_subscription_id' => $externalSubId,
+                'plan' => $this->mapPlan($rawPlan),
+                'subscription_status' => $status,
                 'renews_at' => $renewsAt,
             ];
         }
@@ -243,6 +320,34 @@ class BillingWebhookService
             'subscription_status' => $this->mapStatus((string) ($payload['subscription_status'] ?? '')),
             'renews_at' => $this->parseDate($payload['renews_at'] ?? null),
         ];
+    }
+
+    /**
+     * @param array<string, mixed> $obj
+     */
+    private function resolveStripeSubscriptionStatus(string $eventType, array $obj): ?string
+    {
+        if ($eventType === 'customer.subscription.deleted') {
+            return 'canceled';
+        }
+
+        if ($eventType === 'invoice.payment_failed') {
+            return 'past_due';
+        }
+
+        if (in_array($eventType, ['invoice.paid', 'invoice.payment_succeeded'], true)) {
+            return 'active';
+        }
+
+        if ($eventType === 'checkout.session.completed') {
+            $paymentStatus = strtolower(trim((string) ($obj['payment_status'] ?? '')));
+            $sessionStatus = strtolower(trim((string) ($obj['status'] ?? '')));
+            if ($paymentStatus === 'paid' || $paymentStatus === 'no_payment_required' || $sessionStatus === 'complete') {
+                return 'active';
+            }
+        }
+
+        return $this->mapStatus((string) ($obj['status'] ?? ''));
     }
 
     private function resolveTenant(?string $tenantId, ?string $externalSubId): ?Tenant
@@ -289,8 +394,8 @@ class BillingWebhookService
 
         return match ($val) {
             'on_trial', 'trialing' => 'trialing',
-            'active' => 'active',
-            'past_due', 'unpaid', 'paused' => 'past_due',
+            'active', 'paid' => 'active',
+            'past_due', 'unpaid', 'paused', 'incomplete' => 'past_due',
             'cancelled', 'canceled', 'expired', 'incomplete_expired' => 'canceled',
             default => null,
         };

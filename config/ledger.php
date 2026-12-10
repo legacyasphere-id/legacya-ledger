@@ -3,6 +3,12 @@
 return [
     'demo_enabled' => filter_var(env('LEDGER_DEMO_ENABLED', false), FILTER_VALIDATE_BOOL),
 
+    'trusted_proxies' => env('TRUSTED_PROXIES'),
+
+    'force_https' => filter_var(env('FORCE_HTTPS', false), FILTER_VALIDATE_BOOL),
+
+    'cron_secret' => env('CRON_SECRET'),
+
     'stream' => [
         'replay_tolerance_seconds' => (int) env('STREAM_REPLAY_TOLERANCE_SECONDS', 300),
         'outbox_max_attempts' => (int) env('STREAM_OUTBOX_MAX_ATTEMPTS', 5),
@@ -13,7 +19,8 @@ return [
 
     'billing' => [
         'enforced' => filter_var(env('LEDGER_BILLING_ENFORCED', false), FILTER_VALIDATE_BOOL),
-        'webhook_secret' => env('LEDGER_BILLING_WEBHOOK_SECRET'),
+        'webhook_secret' => env('LEDGER_BILLING_WEBHOOK_SECRET', env('STRIPE_WEBHOOK_SECRET')),
+        'webhook_tolerance_seconds' => (int) env('LEDGER_BILLING_WEBHOOK_TOLERANCE_SECONDS', env('STREAM_REPLAY_TOLERANCE_SECONDS', 300)),
         'plans' => [
             'starter' => [
                 'label' => 'Starter',

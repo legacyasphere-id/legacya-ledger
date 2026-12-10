@@ -1,0 +1,35 @@
+services:
+  - type: web
+    name: legacya-ledger
+    runtime: docker
+    plan: starter
+    healthCheckPath: /api/v1/health
+    envVars:
+      - key: APP_NAME
+        value: Legacya Ledger
+      - key: APP_ENV
+        value: production
+      - key: APP_DEBUG
+        value: "false"
+      - key: APP_KEY
+        generateValue: true
+      - key: APP_TIMEZONE
+        value: Asia/Jakarta
+      - key: LOG_CHANNEL
+        value: stderr
+      - key: TRUSTED_PROXIES
+        value: "*"
+      - key: FORCE_HTTPS
+        value: "true"
+      - key: CONTAINER_ROLE
+        value: web
+      - key: QUEUE_CONNECTION
+        value: database
+      - key: LEDGER_DEMO_ENABLED
+        value: "false"
+      - key: LEDGER_BILLING_ENFORCED
+        value: "false"
+      - key: LEDGER_BILLING_WEBHOOK_SECRET
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
